@@ -56,7 +56,7 @@ class StateRuleTests(RunsCase):
         self.assertFalse(state.starting(T0))
         self.assertFalse(state.resting(T0))
 
-        # Woken at T0: starting until T0 + START_LIMIT (180s), not working.
+        # Woken at T0: starting until T0 + START_LIMIT (300s), not working.
         self.write_runs(folder, [(0, "woken")])
         state = runs.Runs(folder)
         self.assertEqual((state.wakes, state.count, state.unanswered), (1, 0, 1))
@@ -116,7 +116,7 @@ class StateRuleTests(RunsCase):
 
     def test_the_growing_wait_between_unanswered_wakes(self):
         folder = self.make_task()
-        expected_waits = [(1, 180), (2, 360), (3, 720), (4, 1440)]
+        expected_waits = [(1, 300), (2, 600), (3, 1200), (4, 2400)]
         entries = []
         for count, wait in expected_waits:
             entries.append((count * 10, "woken"))
@@ -127,13 +127,13 @@ class StateRuleTests(RunsCase):
             self.assertFalse(state.resting(T0 + count * 10 + wait))
 
         # In next_run: it waits while the wakes rest, and then wakes again.
-        self.write_runs(folder, [(0, "woken"), (180, "woken")])
-        with mock.patch.object(config, "now_utc", return_value=at(539)):
-            task_id, reason = runs.next_run(self.root, T0 + 539)
+        self.write_runs(folder, [(0, "woken"), (300, "woken")])
+        with mock.patch.object(config, "now_utc", return_value=at(899)):
+            task_id, reason = runs.next_run(self.root, T0 + 899)
         self.assertIsNone(task_id)
         self.assertEqual(reason, "no agent has answered the last 2 wakes: the next one waits")
-        with mock.patch.object(config, "now_utc", return_value=at(540)):
-            task_id, number = runs.next_run(self.root, T0 + 540)
+        with mock.patch.object(config, "now_utc", return_value=at(900)):
+            task_id, number = runs.next_run(self.root, T0 + 900)
         self.assertEqual((task_id, number), ("task-one", 3))
 
 
@@ -261,29 +261,53 @@ class NextRunAndStartTests(RunsCase):
 
         # Cancel task-a and let the wake expire: settle ends task-a, and task-c (oldest remaining) runs next.
         (self.root / "claimed" / "task-a" / "cancel").write_text("")
-        with mock.patch.object(config, "now_utc", return_value=at(1200)):
-            self.assertEqual(runs.next_run(self.root, T0 + 1200), ("task-c", 1))
+        with mock.patch.object(config, "now_utc", return_value=at(1300)):
+            self.assertEqual(runs.next_run(self.root, T0 + 1300), ("task-c", 1))
         self.assertTrue((self.root / "done" / "task-a").is_dir())
 
-    def test_the_number_check_in_start_and_repeated_claim_adds_no_run(self):
-        folder = self.make_task("task-one", where="claimed")
-        self.write_runs(folder, [(0, "woken"), (200, "woken")])
-        for bad in ("1", "3", "0", "02", "two", ""):
-            with self.subTest(number=bad):
-                with self.assertRaisesRegex(paths.Refused, "another agent was woken"):
-                    runs.start(folder, bad)
-        with mock.patch.object(config, "now_utc", return_value=at(210)):
-            first = runs.start(folder, "2")
-        self.assertEqual(first, (1, T0 + 210 + runs.RUN_LIMIT - 60))
-        lines_after_first = (folder / "runs").read_text().splitlines()
-        self.assertEqual(len(lines_after_first), 3)
+    def start_at(self, folder, offset_seconds, number):
+        with mock.patch.object(config, "now_utc", return_value=at(offset_seconds)):
+            return runs.start(folder, number)
 
-        # Claiming again with the same wake number adds no run and no line.
-        with mock.patch.object(config, "now_utc", return_value=at(250)):
-            again = runs.start(folder, "2")
-        self.assertEqual(again, first)
-        self.assertEqual((folder / "runs").read_text().splitlines(), lines_after_first)
-        self.assertEqual(runs.Runs(folder).count, 1)
+    def assertNotOpenTo(self, folder, *numbers):
+        for number in numbers:
+            with self.subTest(number=number), self.assertRaisesRegex(paths.Refused, "another agent has this task: end your run"):
+                runs.start(folder, number)
+
+    def test_the_first_agent_to_ask_gets_the_task(self):
+        """Muse took so long to start the agent of wake 1 that a second one was woken."""
+        for first, other in (("1", "2"), ("2", "1")):
+            with self.subTest(first=first):
+                folder = self.make_task(f"task-{first}")
+                self.write_runs(folder, [(0, "woken"), (300, "woken")])
+                self.assertNotOpenTo(folder, "3", "0", "02", "two", "")
+                answer = self.start_at(folder, 310, first)
+                self.assertEqual(answer, (1, T0 + 310 + runs.RUN_LIMIT - 60))
+                record = (folder / "runs").read_text()
+                self.assertEqual(record.splitlines()[2:], [f"{iso_at(310)} started {first}"])
+
+                # It may ask again, for an answer that was lost: that adds no run. The other one never gets the task.
+                self.assertEqual(self.start_at(folder, 350, first), answer)
+                self.assertNotOpenTo(folder, other)
+                self.assertEqual((folder / "runs").read_text(), record)
+
+    def test_an_agent_from_an_earlier_run_is_refused(self):
+        folder = self.make_task()
+        self.write_runs(folder, [(0, "woken"), (300, "woken"), (310, "started 1"), (1000, "woken")])
+        self.assertNotOpenTo(folder, "1", "2")
+        self.assertEqual(self.start_at(folder, 1010, "3"), (2, T0 + 1010 + runs.RUN_LIMIT - 60))
+
+    def test_a_start_without_a_number_answers_the_last_wake(self):
+        """So wrote an earlier version of muse-pool."""
+        folder = self.make_task()
+        self.write_runs(folder, [(0, "woken"), (180, "woken"), (200, "started")])
+        self.assertNotOpenTo(folder, "1", "")
+        self.assertEqual(self.start_at(folder, 250, "2"), (1, T0 + 200 + runs.RUN_LIMIT - 60))
+
+    def test_nobody_claims_a_task_for_which_nobody_was_woken(self):
+        folder = self.make_task()
+        self.assertNotOpenTo(folder, "0", "1", "")
+        self.assertFalse((folder / "runs").exists())
 
     def test_a_task_that_disappears_in_the_middle(self):
         # In waiting(): a task whose task.md disappears is skipped.

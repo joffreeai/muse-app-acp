@@ -300,17 +300,18 @@ class ClaimTests(GateCase):
         self.assertIn("This is run 1 of at most 6.", again.lines[0])
         self.assertEqual(runs.Runs(folder).count, 1)
 
-    def test_the_wake_number_must_match_the_latest_wake(self):
+    def test_the_first_agent_to_claim_gets_the_task(self):
         self.claimed("task-one", wakes=2, started=False)
-        self.assertRefused(self.gate("claim task-one 1"), "another agent was woken")
-        self.assertRefused(self.gate("claim task-one 3"), "another agent was woken")
-        self.assertRefused(self.gate("claim task-one abc"), "another agent was woken")
-        run = self.gate("claim task-one 2")
+        self.assertRefused(self.gate("claim task-one 3"), "another agent has this task")
+        self.assertRefused(self.gate("claim task-one abc"), "another agent has this task")
+        run = self.gate("claim task-one 1")
         self.assertEqual(run.code, 0, run.err)
         self.assertIn("This is run 1 of at most 6.", run.lines[0])
+        self.assertRefused(self.gate("claim task-one 2"), "another agent has this task")
+        self.assertEqual(self.gate("claim task-one 1").lines, run.lines, "it may ask again")
 
         folder = self.claimed("task-two", wakes=0)
-        self.assertRefused(self.gate("claim task-two 0"), "another agent was woken")
+        self.assertRefused(self.gate("claim task-two 0"), "another agent has this task")
         self.assertFalse((folder / "runs").exists(), "nobody was woken for it, so no run starts")
 
     def test_missing_unclaimed_bad_ids_and_wrong_args_are_refused(self):
@@ -733,11 +734,19 @@ class SideBySideTests(GateCase):
             self.assertEqual(result().code, 0)
 
     def test_a_late_agent_and_a_new_wake_at_the_same_moment(self):
-        """The agent of wake 1 asks just as the hook is told to wake another one: only the new one gets the task."""
+        """The agent of wake 1 asks just as the hook is told to wake another one: only the first to ask gets the task."""
         folder = self.claimed("task-one", wakes=1, started=False)
         late = self.while_locked(lambda: self.gate("claim task-one 1"), lambda: runs.note(folder, "woken"))
-        self.assertRefused(late, "another agent was woken")
-        self.assertEqual(self.gate("claim task-one 2").code, 0)
+        self.assertEqual(late.code, 0, late.err)
+        self.assertRefused(self.gate("claim task-one 2"), "another agent has this task")
+        self.assertEqual(runs.Runs(folder).count, 1)
+
+    def test_two_agents_claim_at_the_same_moment(self):
+        folder = self.claimed("task-one", wakes=2, started=False)
+        with runs.locked(self.root):
+            calls = [self.in_background(lambda number=number: self.gate(f"claim task-one {number}")) for number in (1, 2)]
+            time.sleep(0.2)
+        self.assertEqual(sorted(call().code for call in calls), [0, 2])
         self.assertEqual(runs.Runs(folder).count, 1)
 
     def test_a_task_that_ends_while_its_result_or_a_file_comes(self):

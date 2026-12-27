@@ -4,8 +4,8 @@ Muse stops an agent's run 10 minutes after it starts, and says nothing. So a tas
 its last one is over, and the agent goes on from its own notes and from the files it has sent. All of that is decided
 here, on the owner's computer. The worker's hook only asks (`muse-gate watch`), and wakes the agent when it is told to.
 
-A task in claimed/ has a file `runs`: a line `<time> woken` for each wake, and a line `<time> started` when an agent
-answers one with `muse-gate claim`.
+A task in claimed/ has a file `runs`: a line `<time> woken` for each wake, and a line `<time> started <number>` when an
+agent answers one with `muse-gate claim`. The number says which wake it answers.
 
 The gate and `muse-task` can both be at work on a queue. So whoever reads how a task stands and then changes it, does both
 while it holds the queue's lock (`locked`).
@@ -25,7 +25,7 @@ from .paths import Refused, atomic_write, files_under, task_folders
 
 RUN_LIMIT = 600                    # Muse stops a run this many seconds after it starts
 RUN_OVER = 660                     # so a run is over this long after its claim, even when a script it left behind still calls
-START_LIMIT = 180                  # a wake that is not answered in this time gets another one. Each next one waits twice as long
+START_LIMIT = 300                  # a wake that is not answered in this time gets another one. Each next one waits twice as long
 MAX_RUNS = 6                       # a task that has not ended after its sixth run is given up
 CLOCK_SLACK = 300                  # a time this far ahead of now was written while the clock was wrong
 RECORD_MAX = 1 << 16
@@ -50,21 +50,24 @@ def since(moment, now):
 
 class Runs:
     """What is known of a task's runs: `wakes` and `count` (the runs that started), `unanswered` (the wakes since the
-    last start) and `last` (the time of the last wake or start)."""
+    last start), `open_to` (the numbers of the wakes whose agents may claim the task) and `last` (the time of the last
+    wake or start)."""
 
     def __init__(self, task):
         self.wakes = self.count = self.unanswered = 0
-        self.last = 0.0
+        self.open_to, self.last = [], 0.0
         for line in (paths.read_text(Path(task) / "runs", RECORD_MAX) or "").splitlines():
-            stamp, _, word = line.partition(" ")
+            stamp, word, number = (line.split(" ") + ["", ""])[:3]
             moment = config.parse_iso(stamp)
             if moment is None or word not in ("woken", "started"):
                 continue
             self.last = moment.timestamp()
             if word == "woken":
                 self.wakes, self.unanswered = self.wakes + 1, self.unanswered + 1
+                self.open_to = [str(wake) for wake in range(self.wakes - self.unanswered + 1, self.wakes + 1)]
             else:
                 self.count, self.unanswered = self.count + 1, 0
+                self.open_to = [number or str(self.wakes)]
 
     def working(self, now):
         """An agent has started on the task, and its run may still be going."""
@@ -191,13 +194,14 @@ def start(task, number):
     """An agent answers its wake. Returns (the run's number, the time at which Muse may stop the run): the agent may have
     been running for a minute before it asked.
 
-    `number` is the wake's own. An agent whose wake is not the last one is refused: a newer one has the task. The same
-    agent may ask again, for an answer that was lost.
+    `number` is the wake's own. Muse can take minutes to start an agent, and a second one may have been woken by then. So
+    the first of them to ask gets the run, and any other is refused. The same agent may ask again, for an answer that was
+    lost.
     """
     runs = Runs(task)
-    if not runs.wakes or number != str(runs.wakes):
-        raise Refused("another agent was woken for this task after you: end your run")
+    if number not in runs.open_to:
+        raise Refused("another agent has this task: end your run")
     if runs.unanswered:
-        note(task, "started")
+        note(task, f"started {number}")
         runs = Runs(task)
     return runs.count, runs.last + RUN_LIMIT - 60

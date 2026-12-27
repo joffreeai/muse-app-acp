@@ -279,16 +279,18 @@ class SkillFileTests(unittest.TestCase):
 
     def test_the_queue_numbers_in_the_docs_are_the_code_s(self):
         self.assertEqual((runs.RUN_LIMIT, runs.RUN_OVER, runs.MAX_RUNS, runs.START_LIMIT, pool.ALIVE_MAX, gate.WATCH_SECONDS,
-                          gate.TOO_LATE), (600, 660, 6, 180, 300, 50, 90))
+                          gate.TOO_LATE), (600, 660, 6, 300, 300, 50, 90))
+        first_waits = ", ".join(f"{runs.START_LIMIT * times // 60} minutes" for times in (1, 2, 4))
         checks = {
             "docs/how-it-works.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.RUN_OVER} seconds", f"{runs.MAX_RUNS} runs",
-                                     f"{runs.START_LIMIT // 60} minutes", f"{pool.ALIVE_MAX // 60} minutes",
+                                     f"within {runs.START_LIMIT // 60} minutes", first_waits, f"{pool.ALIVE_MAX // 60} minutes",
                                      f"{gate.TOO_LATE} seconds"],
             "docs/workers.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.RUN_OVER} seconds", f"{runs.MAX_RUNS} runs",
-                                f"{runs.START_LIMIT // 60} minutes", f"{pool.ALIVE_MAX // 60} minutes",
+                                f"repeats after {runs.START_LIMIT // 60} minutes", f"{pool.ALIVE_MAX // 60} minutes",
                                 f"{gate.WATCH_SECONDS} seconds"],
             "docs/troubleshooting.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.MAX_RUNS} runs",
-                                        f"{runs.START_LIMIT // 60} minutes", f"{pool.ALIVE_MAX // 60} minutes"],
+                                        first_waits, f"starting at {runs.START_LIMIT // 60} minutes",
+                                        f"{pool.ALIVE_MAX // 60} minutes"],
             "worker/how-to-work.md": [f"{runs.RUN_LIMIT // 60} minutes"],
             "worker/setup-message.md": [f"{gate.WATCH_SECONDS} seconds"],
         }

@@ -725,7 +725,7 @@ class WaitTests(PoolTestCase):
         with mock.patch.object(config, "now_utc", return_value=NOW):
             info = pool.wait(self.workers, "task-one", sleep=clock.sleep, clock=clock)
         self.assertTrue(info["timed_out"])
-        # 10 s to deadline + START_LIMIT (180) + RUN_OVER (660) + GRACE (60) = 910 s
+        # 10 s to deadline + START_LIMIT (300) + RUN_OVER (660) + GRACE (60) = 1030 s
         self.assertEqual(sum(clock.sleeps), 10 + runs.START_LIMIT + runs.RUN_OVER + pool.GRACE)
 
     def test_without_a_timeout_wait_settles_an_expired_task_on_its_own(self):

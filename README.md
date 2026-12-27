@@ -68,8 +68,8 @@ Your agent writes the task, submits it, waits for it to end, and saves `result.m
 
 ## What's tested
 
-- **Tested:** the queue passes its tests, an end-to-end test against a real SSH server on one computer, and trial tasks with another language model in Muse's place, one of them cut off after 10 minutes and finished by a second run. It has not yet run with a live Muse account.
-- **Untested:** Codex, Gemini CLI, Linux, and WSL. It is plain Python and a `SKILL.md`, so it may work. Open a [setup report](https://github.com/joffreeai/muse-pool/issues/new?template=setup-report.md) if you try it.
+- **Tested:** with Claude Code on a Mac and one live Muse account (27 December 2026). A short task took 3 minutes. Files went both ways with matching checksums, one of them 40 MB. A 29-minute job went on over three runs after Muse had cut two of them off. A cancel during the work ended the task in half a minute. The queue also passes its own tests, and an end-to-end test against a real SSH server.
+- **Untested:** several Muse accounts at once, Codex, Gemini CLI, Linux, and WSL. It is plain Python and a `SKILL.md`, so it may work. Open a [setup report](https://github.com/joffreeai/muse-pool/issues/new?template=setup-report.md) if you try it.
 
 ## Security
 

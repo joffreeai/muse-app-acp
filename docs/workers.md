@@ -28,6 +28,8 @@ You need a computer that stays on with an SSH server (on macOS: System Settings,
    - **Script timeout:** 180 seconds
    - **Script:** the full contents of `worker/hook.sh`
    - **Prompt for the agent it wakes:** the full contents of `worker/charter.md`
+
+   Muse's app can turn the script's straight quotes into curly ones on the way. Ask Muse to install it with straight quotes and every other character unchanged.
 9. **Run a small test task.** Wait up to a minute for `muse-task workers` to show a fresh heartbeat, then run:
    ```bash
    echo 'Write the word pong in out/pong.txt.' | muse-task submit --instructions - --worker muse-1 --title 'Setup test'

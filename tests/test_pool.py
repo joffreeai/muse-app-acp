@@ -91,6 +91,7 @@ class InspectTests(PoolTestCase):
         self.assertEqual((view["usable"], view["state"], view["waiting"], view["claimed"]), (True, "ok", 0, 0))
         self.assertLess(view["heartbeat_age"], 5)
 
+    @mock.patch.object(config, "now_utc", new=lambda: NOW)       # the clock stands still: this tests exact limits
     def test_the_heartbeat_is_good_for_5_minutes(self):
         for age, usable in ((0, True), (299, True), (300, True), (301, False), (3600, False)):
             self.alive("muse-1", age=age)
@@ -186,6 +187,7 @@ class AllowanceTests(PoolTestCase):
             self.assertEqual(self.judge()[0], kind, value)
         self.assertEqual(self.judge(), ("bad", "250% of the weekly allowance is used"))
 
+    @mock.patch.object(config, "now_utc", new=lambda: NOW)       # the clock stands still: this tests exact limits
     def test_an_old_report_counts_as_none_and_does_not_block_the_only_worker(self):
         for age, kind in ((0, "good"), (599, "good"), (600, "good"), (601, "none"), (7200, "none")):
             self.report("muse-1", age=age)

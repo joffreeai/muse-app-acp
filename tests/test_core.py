@@ -177,9 +177,9 @@ class SettingsTests(PoolTestCase):
     def load(self, *entries):
         return self.settings(*entries)
 
-    def test_a_worker_with_only_a_name_is_a_gate_worker_with_a_root_in_the_home_folder(self):
+    def test_a_worker_with_only_a_name_has_a_root_in_the_home_folder(self):
         worker, = self.load("muse-2")
-        self.assertEqual((worker.name, worker.kind, worker.enabled), ("muse-2", "gate", True))
+        self.assertEqual((worker.name, worker.enabled), ("muse-2", True))
         self.assertEqual(worker.root, self.home / "muse-pool" / "muse-2")
 
     def test_roots_may_start_with_a_tilde_or_be_absolute(self):
@@ -190,11 +190,11 @@ class SettingsTests(PoolTestCase):
         cases = {
             "an unknown key": ({"name": "muse-2", "color": "red"}, "not one of"),
             "the removed files key": ({"name": "muse-2", "files": "~/f"}, "not one of"),
+            "the removed kind key": ({"name": "muse-2", "kind": "gate"}, "not one of"),
+            "the removed sender key": ({"name": "muse-2", "sender": "you@example.com"}, "not one of"),
             "a bad name": ({"name": "Muse 2"}, "name matches"),
             "a name with a newline": ({"name": "muse-2\n"}, "name matches"),
-            "no name": ({"kind": "gate"}, "name matches"),
-            "a bad kind": ({"name": "muse-2", "kind": "ssh"}, "kind is one of"),
-            "the removed shell kind": ({"name": "muse-2", "kind": "shell"}, "kind is one of"),
+            "no name": ({"enabled": True}, "name matches"),
             "enabled as text": ({"name": "muse-2", "enabled": "yes"}, "enabled is true or false"),
             "a note that is not text": ({"name": "muse-2", "note": 5}, "note is text"),
             "a relative root": ({"name": "muse-2", "root": "queues/two"}, "absolute path"),
@@ -266,7 +266,6 @@ class SettingsTests(PoolTestCase):
         data = json.loads(example.read_text())
         workers = config.workers_from(data)
         self.assertGreaterEqual(len(workers), 2)
-        self.assertEqual(sorted({worker.kind for worker in workers}), ["gate", "mail"])
         for worker in workers:
             self.assertTrue(str(worker.root).startswith(str(self.home)), "folders in the example are under ~/")
 

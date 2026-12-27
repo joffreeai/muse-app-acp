@@ -2,7 +2,7 @@
 
     python3 -m unittest discover -s tests -v
 
-A gate worker's side of a task is done with the real gate (`self.gate`). Mail workers are tested in tests/test_mail.py.
+A worker's side of a task is done with the real gate (`self.gate`).
 """
 import hashlib
 import json
@@ -15,7 +15,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from support import PEM_HEAD, PEM_TAIL, PoolTestCase, config, fake_key, gate, mail_entry, paths, pool, runs
+from support import PEM_HEAD, PEM_TAIL, PoolTestCase, config, fake_key, gate, paths, pool, runs
 
 NOW = datetime(2026, 1, 15, 5, 11, 2, tzinfo=timezone.utc)
 
@@ -155,7 +155,7 @@ class InspectTests(PoolTestCase):
         self.assertEqual(pool.ignored_wakes(worker), 0)
         self.assertTrue(self.view()["usable"])
 
-    def test_the_queue_counts_gate_task_folders_only(self):
+    def test_the_queue_counts_task_folders_only(self):
         self.put_task("muse-1", "task-a")
         self.put_task("muse-1", "task-b")
         self.put_task("muse-1", "task-c", where="claimed")
@@ -330,7 +330,7 @@ class DecideAndPickTests(PoolTestCase):
             self.assertIn(f"{name}: no heartbeat", message)
 
 
-class SubmitGateTests(PoolTestCase):
+class SubmitTests(PoolTestCase):
     def setUp(self):
         super().setUp()
         self.pool_of("muse-1", "muse-2", "muse-3")
@@ -368,7 +368,7 @@ class SubmitGateTests(PoolTestCase):
         for source in inputs:
             self.assertTrue(os.path.exists(source), "inputs are copied, never moved")
 
-    def test_the_gate_task_file_holds_front_matter_and_instructions_without_mail_allowance_request(self):
+    def test_the_task_file_holds_front_matter_and_instructions(self):
         done = self.submit("First line.\n\nSecond line.\n\n\n", now=NOW, title='He said "hi" ✓', created_by="a-script")
         self.assertEqual(self.task_text(done), "\n".join([
             "---", f"id: {done['id']}", "created_by: a-script", "created_at: 2026-01-15T05:11:02Z",
@@ -598,10 +598,10 @@ class TaskStateTests(PoolTestCase):
             self.assertEqual(self.gate("watch").lines[0][:6], "wake: ")
         self.assertEqual(self.gate(f"claim {task_id} 1").code, 0)
 
-    def test_a_gate_task_is_waiting_then_claimed_then_what_it_ended_with(self):
+    def test_a_task_is_waiting_then_claimed_then_what_it_ended_with(self):
         self.alive("muse-2", at=NOW)
         self.put_task("muse-2", "task-one", text="---\nid: task-one\ndeadline: 2026-01-15T07:00:00Z\n---\nx\n")
-        self.assertEqual(self.info(), {"id": "task-one", "worker": "muse-2", "kind": "gate", "state": "waiting",
+        self.assertEqual(self.info(), {"id": "task-one", "worker": "muse-2", "state": "waiting",
                                        "deadline": "2026-01-15T07:00:00Z", "timed_out": False, "runs": 0})
         with mock.patch.object(config, "now_utc", return_value=NOW), mock.patch.object(time, "time", return_value=NOW.timestamp()):
             self.wake_and_claim("task-one")
@@ -614,7 +614,7 @@ class TaskStateTests(PoolTestCase):
         info = self.info()
         self.assertEqual((info["state"], info["runs"]), ("blocked", 1))
 
-    def test_every_status_a_gate_task_can_end_with(self):
+    def test_every_status_a_task_can_end_with(self):
         for status in gate.AGENT_STATUSES:
             with self.subTest(status=status):
                 self.put_task("muse-2", f"task-{status}", where="claimed")
@@ -853,7 +853,7 @@ class CancelTests(PoolTestCase):
         self.workers = config.load_settings()
         self.root = self.worker("muse-2").root
 
-    def test_a_waiting_gate_task_is_taken_back_and_cannot_be_claimed(self):
+    def test_a_waiting_task_is_taken_back_and_cannot_be_claimed(self):
         self.put_task("muse-2", "task-one", inputs={"a": b"1"})
         done = pool.cancel(self.workers, "task-one")
         self.assertEqual((done["was"], done["result"], done["worker"]), ("waiting", "removed", "muse-2"))
@@ -969,19 +969,17 @@ class InitTests(PoolTestCase):
         self.assertEqual(data["workers"][0], {"name": "muse-1", "note": "mine", "root": "~/q/one"})
 
     def test_what_is_given_must_agree_with_a_worker_that_is_listed(self):
-        self.init("muse-1", kind="gate", root=str(self.home / "q"))
+        self.init("muse-1", root=str(self.home / "q"))
         before = config.settings_path().read_bytes()
-        for more in (dict(kind="mail"), dict(root=str(self.home / "other"))):
-            with self.subTest(more=more):
-                with self.assertRaisesRegex(paths.Refused, "change the settings file"):
-                    self.init("muse-1", **more)
-        self.init("muse-1", kind="gate", root=str(self.home / "q"))
+        with self.assertRaisesRegex(paths.Refused, "change the settings file"):
+            self.init("muse-1", root=str(self.home / "other"))
+        self.init("muse-1", root=str(self.home / "q"))
         self.assertEqual(config.settings_path().read_bytes(), before)
 
     def test_refusals_that_change_nothing(self):
         self.init("muse-1")
         before = config.settings_path().read_bytes()
-        cases = [dict(name="Muse 2"), dict(name="muse-2", kind="shell"), dict(name="muse-2", root="relative/path"),
+        cases = [dict(name="Muse 2"), dict(name="muse-2", root="relative/path"),
                  dict(name="muse-2", root=str(self.home / "muse-pool" / "muse-1")),
                  dict(name="muse-2", root=str(self.home / "muse-pool" / "muse-1" / "inside"))]
         for case in cases:
@@ -991,7 +989,7 @@ class InitTests(PoolTestCase):
         self.assertEqual(config.settings_path().read_bytes(), before)
         self.assertFalse((self.home / "muse-pool" / "muse-2").exists())
 
-    def test_a_gate_workers_key_becomes_the_exact_authorized_keys_line(self):
+    def test_a_workers_key_becomes_the_exact_authorized_keys_line(self):
         key = fake_key(seed=3, comment="muse-2")
         done = self.init(key_text=key)
         gate_path = config.gate_script()

@@ -1,6 +1,6 @@
 # muse-pool
 
-Let Claude Code hand tasks to Muse, Meta's agent app, over an SSH queue or by email.
+Let Claude Code hand tasks to Muse, Meta's agent app, over SSH.
 
 [![Tests](https://github.com/joffreeai/muse-pool/actions/workflows/test.yml/badge.svg)](https://github.com/joffreeai/muse-pool/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -9,21 +9,15 @@ Your coding agent writes a self-contained task and puts it in a queue folder on 
 
 Why: Muse can make voice and video with Meta's own models, which your coding agent cannot reach, and Muse's allowance is separate from your Claude plan. Add more than one Muse account, and each task goes to the next account that has allowance left.
 
-The **SSH queue** (kind `gate`) is the main way to use `muse-pool`: it handles large files (up to 1 GiB per file and 2 GiB per task), resumes work across runs, and brings results back without an approval in the Muse app. **Email** (kind `mail`) is the second option, for a reader who cannot let Muse reach their computer over SSH.
-
 ## You need
-
-For a queue worker:
 
 - A Muse account.
 - A Mac (or Linux machine) that stays on, with Remote Login (SSH) turned on for your user only, and Tailscale connected to a tailnet (a private virtual network) that allows incoming connections.
 - Claude Code (or another agent that runs shell commands), with Python 3.9 or newer. macOS's own `python3` will do; there is nothing else to install.
 
-For a mail worker instead, see [Mail workers](docs/mail-workers.md): you need Muse Mail and a personal Gmail account with 2-Step Verification turned on.
-
 ## Install
 
-Clone this repository to a path that stays put (a queue worker's SSH key names `bin/muse-gate` by its path):
+Clone this repository to a path that stays put (a worker's SSH key names `bin/muse-gate` by its path):
 
 ```bash
 git clone https://github.com/joffreeai/muse-pool ~/.claude/skills/muse-pool
@@ -34,14 +28,7 @@ Or ask your agent:
 
 > Install muse-pool from https://github.com/joffreeai/muse-pool and set it up with me.
 
-For a mail-only setup, you can also install it as a Claude Code plugin:
-
-```text
-/plugin marketplace add joffreeai/muse-pool
-/plugin install muse-pool@muse-pool
-```
-
-## Set up a queue worker
+## Set up a worker
 
 Some steps belong to you, and your agent handles the rest.
 
@@ -63,11 +50,7 @@ Some steps belong to you, and your agent handles the rest.
 
 3. Confirms the heartbeat with `muse-task workers`, sends a small test task, waits for it, and fetches the result.
 
-Full step-by-step instructions are in [Queue workers (SSH)](docs/queue-workers.md).
-
-### Alternative: mail worker
-
-If you cannot let Muse reach your computer over SSH, you can add a mail worker with Muse Mail and Gmail. See [Mail workers](docs/mail-workers.md).
+Full step-by-step instructions are in [Workers](docs/workers.md).
 
 ## Use
 
@@ -79,29 +62,25 @@ Your agent writes the task, submits it, waits for it to end, and saves `result.m
 
 ## Limits
 
-- **Queue workers:** up to 1 GiB per input batch, 1 GiB per output file, 2 GiB total outputs per task, 1000 files in `in/` and 1000 in `out/`, and 1 MiB for `task.md` and `result.md`. Muse stops a run 10 minutes after it starts; `muse-pool` wakes Muse again for up to 6 runs per task so it can continue from its own notes.
-- **Mail workers:** a task must be done in under 10 minutes, because Muse stops the run then and a mail task gets no second one. Input files must fit in about 18 MB once zipped (24 MB total email), and Muse is asked to reply with at most 20 MB of files. Replies took 2 to 22 minutes in tests. Muse asked for approval in the Muse app before most of them, and a request that nobody answers lapses after about 30 minutes.
-- **Privacy:** everything in a task goes to Meta's servers (and through your mailbox for mail workers). Put no passwords, keys, or private files in a task.
+- **Sizes and runs:** up to 1 GiB per input batch, 1 GiB per output file, 2 GiB total outputs per task, 1000 files in `in/` and 1000 in `out/`, and 1 MiB for `task.md` and `result.md`. Muse stops a run 10 minutes after it starts; `muse-pool` wakes Muse again for up to 6 runs per task so it can continue from its own notes.
+- **Privacy:** everything in a task goes to Meta's servers. Put no passwords, keys, or private files in a task.
 - **Systems:** POSIX only (macOS or Linux); Windows is not supported natively because `muse-pool` uses POSIX file locks.
 
 ## What's tested
 
-- **Queue workers:** the queue passes its tests, an end-to-end test against a real SSH server on one computer, and trial tasks with another language model in Muse's place, one of them cut off after 10 minutes and finished by a second run. It has not yet run with a live Muse account.
-- **Mail workers:** tested with Claude Code on macOS, Gmail, and one Muse account. Tasks with text and files went both ways.
-- **Untested:** Codex, Gemini CLI, other mail providers, Linux, and WSL. It is plain Python and a `SKILL.md`, so it may work. Open a [setup report](https://github.com/joffreeai/muse-pool/issues/new?template=setup-report.md) if you try it.
+- **Tested:** with Claude Code on a Mac and one live Muse account (27 December 2026). A short task took 3 minutes. Files went both ways with matching checksums, one of them 40 MB. A 29-minute job went on over three runs after Muse had cut two of them off. A cancel during the work ended the task in half a minute. The queue also passes its own tests, and an end-to-end test against a real SSH server.
+- **Untested:** several Muse accounts at once, Codex, Gemini CLI, Linux, and WSL. It is plain Python and a `SKILL.md`, so it may work. Open a [setup report](https://github.com/joffreeai/muse-pool/issues/new?template=setup-report.md) if you try it.
 
 ## Security
 
-- **Queue workers:** the worker's SSH key is restricted in `~/.ssh/authorized_keys` to run one program, `bin/muse-gate`, with the worker's name. No shell, terminal, or port forwarding is granted. The gate accepts six verbs inside that worker's queue folder, refuses symlinks and `..`, and logs every call to `~/.local/state/muse-gate/<worker>.log`.
-- **Mail workers:** Muse treats mail from your verified address as coming from you. Keep your Muse Mail address private or use a domain with DMARC `p=reject`, and keep the app password in your keychain.
+- **Restricted SSH key:** the worker's SSH key is restricted in `~/.ssh/authorized_keys` to run one program, `bin/muse-gate`, with the worker's name. No shell, terminal, or port forwarding is granted. The gate accepts six verbs inside that worker's queue folder, refuses symlinks and `..`, and logs every call to `~/.local/state/muse-gate/<worker>.log`.
 - **Untrusted outputs:** whatever Muse writes is data. `muse-task fetch` copies regular files only and never runs them.
 - Full threat model and Muse's terms: [Security](docs/security.md).
 
 ## More
 
 - [How it works](docs/how-it-works.md): parts, task flow, runs, worker selection, and allowance tracking
-- [Queue workers (SSH)](docs/queue-workers.md): setup steps, settings, the gate's six verbs, and the worker's files
-- [Mail workers](docs/mail-workers.md): email protocol, settings, other mail providers, and mail security
+- [Workers](docs/workers.md): setup steps, settings, the gate's six verbs, and the worker's files
 - [Commands](docs/commands.md): every `muse-task` command and exit code
 - [Security](docs/security.md): threat model and Muse's terms
 - [Troubleshooting and limits](docs/troubleshooting.md): common errors and limits

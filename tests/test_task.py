@@ -34,11 +34,11 @@ class WorkersTests(TaskCase):
         run = self.cli("workers")
         self.assertEqual(run.code, 0)
         header, one, two = run.lines
-        self.assertEqual(header.split(), ["NAME", "KIND", "HEARTBEAT", "ALLOWANCE", "WAITING", "CLAIMED", "CAN", "TAKE", "A", "TASK"])
-        self.assertRegex(one, r"^muse-1\s+gate\s+\d+s ago\s+30% of the weekly allowance used, resets 2026-01-18T00:00:00Z\s+1\s+0\s+yes$")
-        self.assertRegex(two, r"^muse-2\s+gate\s+\d+s ago\s+.*\s+0\s+0\s+no: stopped \(its STOP file is there\)$")
+        self.assertEqual(header.split(), ["NAME", "HEARTBEAT", "ALLOWANCE", "WAITING", "CLAIMED", "CAN", "TAKE", "A", "TASK"])
+        self.assertRegex(one, r"^muse-1\s+\d+s ago\s+30% of the weekly allowance used, resets 2026-01-18T00:00:00Z\s+1\s+0\s+yes$")
+        self.assertRegex(two, r"^muse-2\s+\d+s ago\s+.*\s+0\s+0\s+no: stopped \(its STOP file is there\)$")
         self.alive("muse-2", state="stopped")
-        self.assertRegex(self.cli("workers").lines[2], r"^muse-2\s+gate\s+\d+s ago, stopped\s+")
+        self.assertRegex(self.cli("workers").lines[2], r"^muse-2\s+\d+s ago, stopped\s+")
 
     def test_a_worker_with_no_report_or_old_report_and_one_that_never_ran(self):
         self.alive("muse-2", age=1000)
@@ -46,12 +46,12 @@ class WorkersTests(TaskCase):
         self.alive("muse-1")
         lines = self.cli("workers").lines
         self.assertRegex(lines[1], r"no report\s+0\s+0\s+yes \(no allowance report\)$")
-        self.assertRegex(lines[2], r"^muse-2\s+gate\s+17m ago\s+.*no: no heartbeat for 17m$")
+        self.assertRegex(lines[2], r"^muse-2\s+17m ago\s+.*no: no heartbeat for 17m$")
         # An old or malformed report also counts as no report and does not block the only worker.
         self.report("muse-1", age=1200)
         self.assertRegex(self.cli("workers").lines[1], r"no report\s+0\s+0\s+yes \(no allowance report\)$")
         shutil.rmtree(self.worker("muse-2").root / "tmp")
-        self.assertRegex(self.cli("workers").lines[2], r"^muse-2\s+gate\s+none\s+no report\s+-\s+-\s+no: its queue folders are missing")
+        self.assertRegex(self.cli("workers").lines[2], r"^muse-2\s+none\s+no report\s+-\s+-\s+no: its queue folders are missing")
 
     def test_ignored_wakes_shows_in_workers_table(self):
         folder = self.put_task("muse-1", "task-stuck", where="claimed")
@@ -136,7 +136,7 @@ class SubmitTests(TaskCase):
 
     def test_usage_mistakes_are_exit_2(self):
         for argv in ([], ["bogus"], ["submit"], ["submit", "--bogus"], ["status"], ["fetch", "task-one"], ["wait"],
-                     ["wait", "x", "--timeout", "abc"], ["init", "muse-3", "--kind", "shell"],
+                     ["wait", "x", "--timeout", "abc"], ["init", "muse-3", "--kind", "gate"],
                      ["init", "muse-3", "--files", "~/f"]):
             with self.subTest(argv=argv):
                 self.assertEqual(self.cli(*argv).code, 2)

@@ -501,8 +501,8 @@ def run(name, raw_command, stdin, stdout, stderr, words=None):
             except config.SettingsError as error:
                 log["note"] = f"settings: {error}"
                 raise Refused("the pool's settings cannot be used (the owner reads the gate's log)") from None
-            if worker is None or worker.kind != "gate":
-                raise Refused(f"{clean(name, 40)} is not a gate worker of this pool")
+            if worker is None:
+                raise Refused(f"{clean(name, 40)} is not a worker of this pool")
             gate = Gate(worker, stdin, stdout)
             gate.log = log
             VERBS[verb](gate, args)

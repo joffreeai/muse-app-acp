@@ -17,10 +17,10 @@ import sys
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from unittest import mock
 
-from support import SKILL, PoolTestCase, config, gate, mail_entry, paths, runs
+from support import SKILL, PoolTestCase, config, gate, paths, runs
 
 CANARY = b"canary-c0ffee-never-logged"          # put in every payload: it must never reach the log
 
@@ -923,10 +923,9 @@ class CommandTests(GateCase):
             with self.subTest(command=text):
                 self.assertEqual(self.gate(text).code, 2)
 
-    def test_only_a_gate_worker_listed_in_the_settings_is_served(self):
-        self.settings("muse-2", mail_entry("muse-mail"))
-        self.assertRefused(self.watch(worker="muse-mail"), "not a gate worker")
-        self.assertRefused(self.watch(worker="muse-9"), "not a gate worker")
+    def test_only_a_worker_listed_in_the_settings_is_served(self):
+        self.settings("muse-2")
+        self.assertRefused(self.watch(worker="muse-9"), "not a worker of this pool")
         self.assertRefused(self.watch(worker="../muse-2"), "one worker's name")
         self.assertRefused(self.watch(worker="Muse-2"), "one worker's name")
         self.assertRefused(self.watch(worker="muse-2\n"), "one worker's name")

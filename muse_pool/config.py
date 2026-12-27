@@ -5,14 +5,9 @@ that belongs to the user and never to this repository:
 
     ~/.config/muse-pool/workers.json       or the file $MUSE_POOL_CONFIG names
 
-`workers.example.json` beside this package shows its shape; `muse-task init <worker>` writes the entries. Two kinds of
-worker:
-
-- `gate`: its SSH key can run only `muse-gate`, which works inside the worker's own folder (its `root`, by default
-  `~/muse-pool/<name>/`). A task is a folder there: `task.md` and the input files in `in/`.
-- `mail`: it has no key and no queue. `muse-task` sends each task by email from the owner's verified address (`sender`)
-  to the account's Muse Mail address (`mailbox`), and reads the reply from the sender's mailbox (`mail.py`). Its `root`,
-  by default `~/muse-pool/<name>/`, holds muse-task's own record of each task.
+`workers.example.json` beside this package shows its shape; `muse-task init <worker>` writes the entries. Each worker's
+SSH key can run only `muse-gate`, which works inside the worker's own folder (its `root`, by default
+`~/muse-pool/<name>/`). A task is a folder there: `task.md` and the input files in `in/`.
 
 Python 3.9 standard library only. POSIX only (it relies on `O_NOFOLLOW` and `rename`).
 """
@@ -26,19 +21,8 @@ from pathlib import Path
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{2,63}")          # matched with fullmatch, never with $: $ lets a newline through
 STATUSES = ("done", "blocked", "cancelled", "failed", "expired", "invalid")
 ENDED_IN_DONE = ("done", "blocked", "cancelled")          # the other statuses end in failed/
-KINDS = ("gate", "mail")
 QUEUE_FOLDERS = ("inbox", "claimed", "done", "failed", "tmp")
-MAIL_REQUIRED = ("mailbox", "sender", "smtp", "imap", "password_command", "auth_server")
-MAIL_KEYS = MAIL_REQUIRED + ("login", "folder")             # a mail worker's settings, which no other kind may have
-WORKER_KEYS = ("name", "kind", "root", "enabled", "note") + MAIL_KEYS
-# One plain address: no display name, no space, no newline, no quote. Its parts are kept to what every server accepts.
-ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-                        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
-HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
-SERVER_RE = re.compile(r"(" + HOST_RE.pattern + r"):([0-9]{1,5})")
-LOGIN_RE = re.compile(r"[!#-\[\]-~]{1,254}")              # printable ASCII without a space, a quote or a backslash
-FOLDER_RE = re.compile(r"[ !#$&-)+-\[\]-~]{1,200}")        # printable ASCII without a quote, a backslash, % or *
-NO_AUTH_CHECK = "none"                                    # auth_server "none" turns the check of replies off
+WORKER_KEYS = ("name", "root", "enabled", "note")
 MAX_TEXT = 1 << 20                                        # task.md and result.md: 1 MiB
 MAX_FILES = 1000                                          # files in one task's in/, and in its out/
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -97,10 +81,6 @@ def settings_path():
     return Path.home() / ".config" / "muse-pool" / "workers.json"
 
 
-def default_settings_path():
-    return Path.home() / ".config" / "muse-pool" / "workers.json"
-
-
 def state_root():
     return Path.home() / ".local" / "state"
 
@@ -133,34 +113,6 @@ def location(text, what):
     return Path(os.path.normpath(os.path.expanduser(text)))
 
 
-def address(text, what):
-    """One plain email address, such as muse@example.com: no display name, no space, no newline."""
-    if not isinstance(text, str) or len(text) > 254 or not ADDRESS_RE.fullmatch(text):
-        raise SettingsError(f"{what} is one plain email address, such as someone@example.com: no name, no space")
-    return text
-
-
-def domain_of(text):
-    """The domain of an address that `address` accepted, in lower case."""
-    return text.rsplit("@", 1)[1].lower()
-
-
-def server(text, what):
-    """`host:port` as (host, port)."""
-    match = SERVER_RE.fullmatch(text) if isinstance(text, str) else None
-    if not match or not 1 <= int(match.group(2)) <= 65535:
-        raise SettingsError(f"{what} is host:port, such as mail.example.com:993")
-    return match.group(1), int(match.group(2))
-
-
-def command(value, what):
-    """A program and its arguments, as a list of strings. It is run without a shell, so nothing in it is expanded."""
-    if (not isinstance(value, list) or not value or not all(isinstance(word, str) for word in value)
-            or not value[0] or any("\x00" in word for word in value)):
-        raise SettingsError(f'{what} is a list of strings: a program and its arguments, such as ["program", "--flag"]')
-    return tuple(value)
-
-
 class Worker:
     """One entry of the settings file, checked."""
 
@@ -174,9 +126,6 @@ class Worker:
         if not is_id(name):
             raise SettingsError(f"a worker's name matches {ID_RE.pattern}, not {name!r}")
         self.name = name
-        self.kind = data.get("kind", "gate")
-        if self.kind not in KINDS:
-            raise SettingsError(f"{name}: kind is one of {', '.join(KINDS)}, not {self.kind!r}")
         self.enabled = data.get("enabled", True)
         if not isinstance(self.enabled, bool):
             raise SettingsError(f"{name}: enabled is true or false")
@@ -185,41 +134,6 @@ class Worker:
             raise SettingsError(f"{name}: note is text")
         root = data.get("root")
         self.root = location(root, f"{name}: root") if root is not None else Path.home() / "muse-pool" / name
-        self.mailbox = self.sender = self.login = self.smtp = self.imap = None
-        self.password_command = self.auth_server = self.folder = None
-        given = [key for key in MAIL_KEYS if key in data]
-        if self.kind != "mail" and given:
-            raise SettingsError(f"{name}: only a mail worker has {given[0]}")
-        if self.kind == "mail":
-            self.check_mail(data)
-
-    def check_mail(self, data):
-        """The settings of a mail worker. None of their values is quoted back: a password command may hold a secret."""
-        name = self.name
-        missing = [key for key in MAIL_REQUIRED if data.get(key) is None]
-        if missing:
-            raise SettingsError(f"{name}: a mail worker needs {', '.join(missing)}")
-        self.mailbox = address(data["mailbox"], f"{name}: mailbox")
-        self.sender = address(data["sender"], f"{name}: sender")
-        if self.mailbox.lower() == self.sender.lower():
-            raise SettingsError(f"{name}: the mailbox (Muse's address) and the sender (your verified address) are two addresses")
-        login = data.get("login", self.sender)
-        if not isinstance(login, str) or not LOGIN_RE.fullmatch(login):
-            raise SettingsError(f"{name}: login is one word of printable text, with no quote or backslash")
-        self.login = login
-        self.smtp = server(data["smtp"], f"{name}: smtp")
-        self.imap = server(data["imap"], f"{name}: imap")
-        self.password_command = command(data["password_command"], f"{name}: password_command")
-        auth_server = data["auth_server"]
-        if not isinstance(auth_server, str) or not (auth_server == NO_AUTH_CHECK or HOST_RE.fullmatch(auth_server)):
-            raise SettingsError(f'{name}: auth_server is the name your mail provider writes in its Authentication-Results '
-                                f'headers, such as mx.example.com, or "{NO_AUTH_CHECK}"')
-        self.auth_server = auth_server
-        folder = data.get("folder", "INBOX")
-        if not isinstance(folder, str) or not FOLDER_RE.fullmatch(folder) or folder != folder.strip():
-            raise SettingsError(f"{name}: folder is the name of an IMAP folder: printable ASCII, with no quote, "
-                                "backslash, % or *")
-        self.folder = folder
 
 
 def load_settings(path=None):

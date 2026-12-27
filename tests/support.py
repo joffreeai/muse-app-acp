@@ -1,31 +1,26 @@
 """What the muse-pool tests share: a home folder of their own, a pool in it, and ways to run the gate and the command.
 
 Every test runs with HOME pointing at a fresh temporary folder, and with MUSE_POOL_CONFIG unset, so that nothing it does
-can reach the real settings, the real queues, the real logs or ~/.ssh. No test uses the network: the mail worker's
-network (`mail.NETWORK`) is a guard that fails the test, and so is opening a socket. A test that needs mail gives
-`FakeNetwork`, which keeps what is sent and serves a mailbox of messages made by `reply_message`.
+can reach the real settings, the real queues, the real logs or ~/.ssh. No test uses the network: opening a socket fails
+the test.
 """
 import base64
 import contextlib
-import email.policy
-import email.utils
 import io
 import json
 import os
-import re
 import socket
 import sys
 import tempfile
 import unittest
 from datetime import timedelta
-from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL))
 
-from muse_pool import allowance, config, gate, mail, paths, pool, runs, task  # noqa: E402
+from muse_pool import allowance, config, gate, paths, pool, runs, task  # noqa: E402
 
 KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 # The lines around a private key, each in two pieces, so that no scanner takes a test file for a file that holds one.
@@ -68,148 +63,8 @@ class FakeStdin:
         raise io.UnsupportedOperation("fileno")
 
 
-# The addresses of a mail worker in the tests: made-up ones, at the one domain that the shared files may name.
-SENDER = "owner" + "@" + "example.com"
-MAILBOX = "muse" + "@" + "example.com"
-AUTH_SERVER = "mx.example.com"
-GOOD_AUTH = f"{AUTH_SERVER}; dkim=pass header.i=@example.com header.s=one; spf=pass; dmarc=pass header.from=example.com"
-PASSWORD = "Pa55-w0rd-that-must-never-show"
-
-
-def mail_entry(name="muse-mail", **changes):
-    """A mail worker's settings entry. Its password command is ~/bin/password in the test's home folder, the script
-    that `PoolTestCase.password_script` makes. A change to None leaves the key out."""
-    entry = {"name": name, "kind": "mail", "mailbox": MAILBOX, "sender": SENDER, "smtp": "smtp.example.com:587",
-             "imap": "imap.example.com:993", "password_command": [os.path.expanduser("~/bin/password")],
-             "auth_server": AUTH_SERVER}
-    entry.update(changes)
-    return {key: value for key, value in entry.items() if value is not None}
-
-
-class NoNetwork:
-    """`mail.NETWORK` in every test that did not give a fake one: any use fails the test."""
-
-    def send(self, *args, **kwargs):
-        raise AssertionError("a test tried to send an email")
-
-    def mailbox(self, *args, **kwargs):
-        raise AssertionError("a test tried to read a mailbox")
-
-
 def no_socket(*args, **kwargs):
     raise AssertionError("a test tried to open a network connection")
-
-
-class Stored:
-    """One message in the fake mailbox."""
-
-    def __init__(self, uid, data, received, size=None):
-        self.uid, self.data, self.received, self.size = uid, data, received, size
-
-
-def header_fields(data, names, limit):
-    """What an IMAP server sends for BODY.PEEK[HEADER.FIELDS (names)]<0.limit>: the message's header fields with
-    those names, in their order in the message, with their folded lines, then a blank line; at most `limit` bytes."""
-    wanted, kept, keep = {name.lower() for name in names}, [], False
-    for line in data.split(b"\r\n\r\n", 1)[0].split(b"\r\n"):
-        if line[:1] not in (b" ", b"\t"):
-            keep = line.split(b":", 1)[0].strip().decode("ascii", "replace").lower() in wanted
-        if keep:
-            kept.append(line + b"\r\n")
-    return (b"".join(kept) + b"\r\n")[:limit]
-
-
-class FakeFolder:
-    """The read-only IMAP folder of `FakeNetwork`: the three calls `mail.read_replies` makes. Its search matches every
-    message, as a server that matches loosely might: the code must filter on its own. Its headers are those that
-    `mail.ImapFolder.headers` asks a server for."""
-
-    def __init__(self, network):
-        self.network = network
-
-    def search(self, sender, since):
-        self.network.searches.append((sender, since))
-        return [item.uid for item in self.network.stored]
-
-    def headers(self, uids):
-        found = []
-        for item in self.network.stored:
-            if item.uid in uids:
-                head = header_fields(item.data, mail.HEADER_FIELDS, mail.MAX_HEADER + 1)
-                found.append(mail.Head(item.uid, item.size if item.size is not None else len(item.data), item.received, head))
-        return found
-
-    def message(self, uid):
-        self.network.downloaded.append(uid)
-        return next(item.data for item in self.network.stored if item.uid == uid)
-
-
-class FakeNetwork:
-    """The seam `mail.Network` stands for: `send` keeps each message, and `mailbox` serves `stored`. A failure to give
-    is raised the way the real one raises it: as mail.MailError.
-
-    Each send, failed or not, is also kept in `attempts`, with what the task's record folder held at that moment
-    (`record`: its sorted names, or None when there was no folder): muse-task makes the record before it sends."""
-
-    def __init__(self):
-        self.sent, self.attempts, self.stored, self.searches, self.downloaded = [], [], [], [], []
-        self.opened = 0
-        self.send_failures = {}            # worker name: the MailError its send raises
-        self.mailbox_failure = None
-
-    def send(self, worker, sender, recipient, data):
-        message = email.message_from_bytes(data, policy=email.policy.default)
-        tag = re.search(r"\[muse-task ([a-z0-9][a-z0-9-]{2,63})\]", str(message["Subject"]))
-        folder = worker.root / tag.group(1) if tag else None
-        self.attempts.append({"worker": worker.name, "task": tag.group(1) if tag else None,
-                              "record": sorted(os.listdir(folder)) if folder and folder.is_dir() else None})
-        if worker.name in self.send_failures:
-            raise self.send_failures[worker.name]
-        self.sent.append({"worker": worker.name, "from": sender, "to": recipient, "data": data, "message": message})
-
-    @contextlib.contextmanager
-    def mailbox(self, worker):
-        if self.mailbox_failure:
-            raise self.mailbox_failure
-        self.opened += 1
-        yield FakeFolder(self)
-
-    def deliver(self, data, received=None, size=None):
-        """Put a message in the mailbox, as the owner's provider would. Returns its UID."""
-        uid = len(self.stored) + 1
-        self.stored.append(Stored(uid, data, received, size))
-        return uid
-
-
-def reply_message(task_message=None, text="status: done\n\nIt is done.\n", subject=None, sender=MAILBOX, auth=(GOOD_AUTH,),
-                  in_reply_to=True, attachments=(), html=None, date=None, extra_headers=()):
-    """A reply as Muse Mail would send it and the owner's provider would store it: Authentication-Results first.
-
-    `task_message` is the task email (an email.message.EmailMessage) that it answers; its subject and Message-ID are used
-    unless `subject` or `in_reply_to` say otherwise. `attachments` are (filename, bytes)."""
-    message = EmailMessage(policy=email.policy.SMTP)
-    for value in auth:
-        message["Authentication-Results"] = value
-    for name, value in extra_headers:
-        message[name] = value
-    message["From"] = sender
-    message["To"] = SENDER
-    original = str(task_message["Subject"]) if task_message is not None else "[muse-task task-one]"
-    message["Subject"] = subject if subject is not None else "Re: " + original
-    if in_reply_to is True and task_message is not None:
-        message["In-Reply-To"] = str(task_message["Message-ID"])
-        if message["References"] is None:          # a test may give its own; Python 3.13+ refuses a second one
-            message["References"] = str(task_message["Message-ID"])
-    elif isinstance(in_reply_to, str):
-        message["In-Reply-To"] = in_reply_to
-    message["Message-ID"] = email.utils.make_msgid(domain="example.com")
-    message["Date"] = date or "Thu, 15 Jan 2026 07:00:00 +0000"
-    message.set_content(text)
-    if html is not None:
-        message.add_alternative(html, subtype="html")
-    for name, data in attachments:
-        message.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
-    return message.as_bytes()
 
 
 class PoolTestCase(unittest.TestCase):
@@ -225,8 +80,7 @@ class PoolTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("MUSE_POOL_CONFIG", None)
-        for patcher in (mock.patch.object(mail, "NETWORK", NoNetwork()),
-                        mock.patch.object(socket.socket, "connect", no_socket),
+        for patcher in (mock.patch.object(socket.socket, "connect", no_socket),
                         mock.patch.object(socket, "create_connection", no_socket)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -235,7 +89,7 @@ class PoolTestCase(unittest.TestCase):
     # --- the pool's settings and queues
 
     def settings(self, *entries):
-        """Write the settings file with these worker entries (dicts), or names for default gate workers."""
+        """Write the settings file with these worker entries (dicts), or names for default workers."""
         data = {"workers": [{"name": entry} if isinstance(entry, str) else entry for entry in entries]}
         path = config.settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,7 +107,7 @@ class PoolTestCase(unittest.TestCase):
         return worker
 
     def pool_of(self, *names):
-        """A gate pool whose workers have queues, with default roots."""
+        """A pool whose workers have queues, with default roots."""
         self.settings(*names)
         for name in names:
             self.make_queue(name if isinstance(name, str) else name["name"])
@@ -282,7 +136,7 @@ class PoolTestCase(unittest.TestCase):
     # --- tasks made by hand, as a producer would leave them
 
     def put_task(self, name, task_id="task-one", text="---\nid: task-one\n---\n\nDo it.\n", inputs=None, where="inbox"):
-        """A gate task folder in a worker's queue, with input files {relative path: bytes}."""
+        """A task folder in a worker's queue, with input files {relative path: bytes}."""
         folder = self.worker(name).root / where / task_id
         (folder / "in").mkdir(parents=True)
         (folder / "task.md").write_text(text, encoding="utf-8")
@@ -316,14 +170,6 @@ class PoolTestCase(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", FakeStdin(stdin)):
             code = task.main(list(argv))
         return Run(code, out.getvalue().encode("utf-8"), err.getvalue())
-
-    def password_script(self, text=PASSWORD, code=0):
-        """~/bin/password: prints `text` and exits with `code`, as a password command would."""
-        path = self.home / "bin" / "password"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"#!/bin/sh\ncat <<'END'\n{text}\nEND\nexit {code}\n", encoding="utf-8")
-        path.chmod(0o700)
-        return path
 
     def instructions(self, text="Make the thing.\n", name="instructions.md"):
         path = self.home / name

@@ -1,8 +1,6 @@
-# Queue workers (SSH)
+# Workers
 
-A **queue worker** (kind `gate`) is the main way to use `muse-pool`. It takes tasks from a queue folder on your computer over SSH, through one restricted SSH key that can run one program, `bin/muse-gate`, and nothing else.
-
-If you cannot let Muse reach your computer over SSH, use a mail worker instead (see [docs/mail-workers.md](mail-workers.md)).
+A **worker** is one Muse account. It takes tasks from a queue folder on your computer over SSH, through one restricted SSH key that can run one program, `bin/muse-gate`, and nothing else.
 
 ## Set up a worker
 
@@ -13,7 +11,7 @@ You need a computer that stays on with an SSH server (on macOS: System Settings,
    git clone https://github.com/joffreeai/muse-pool ~/.claude/skills/muse-pool
    ln -s ~/.claude/skills/muse-pool/bin/muse-task ~/.local/bin/muse-task
    ```
-   A queue worker needs a clone whose path stays put, not the Claude Code plugin: its line in `~/.ssh/authorized_keys` names `bin/muse-gate` by its path, and a plugin's folder changes on updates. If your Python is not `/usr/bin/python3`, update the first line of `bin/muse-gate`, which `sshd` starts without your `PATH`.
+   A worker's line in `~/.ssh/authorized_keys` names `bin/muse-gate` by its path, so clone it where it will stay put. If your Python is not `/usr/bin/python3`, update the first line of `bin/muse-gate`, which `sshd` starts without your `PATH`.
 2. **Add the worker.** Run `muse-task init muse-1` to add `muse-1` to `~/.config/muse-pool/workers.json` and create its queue folders (`~/muse-pool/muse-1/` by default). Pick any name matching `[a-z0-9][a-z0-9-]{2,63}`, one per Muse account.
 3. **Sign in to the Muse account** in a browser profile of its own, so two accounts never share a profile.
 4. **Send the first message.** Paste `worker/setup-message.md` into the account's chat, with the worker's name in place of `<worker>`. Muse checks for its SSH key (or creates one), sends a Tailscale device approval link, and waits for you. Approve its device on your tailnet.
@@ -46,18 +44,9 @@ To add a second Muse account, repeat these steps with a second name. Each worker
 | Field | Meaning |
 |---|---|
 | `name` | Required. Matches `[a-z0-9][a-z0-9-]{2,63}` |
-| `kind` | `gate` (default) or `mail` |
-| `root` | The queue folder, or a mail worker's task-record folder. Default `~/muse-pool/<name>` |
+| `root` | The queue folder. Default `~/muse-pool/<name>` |
 | `enabled` | `false` switches the worker off: no task goes to it, in turn or by name. Its gate still answers so a claimed task can finish |
 | `note` | Optional note for you |
-| `mailbox` | `mail` only, required: the account's Muse Mail address |
-| `sender` | `mail` only, required: your verified address in Muse Mail settings |
-| `login` | `mail` only: the login for SMTP and IMAP. Default: `sender` |
-| `smtp` | `mail` only, required: `host:port` of the outgoing mail server (port 465 uses TLS; other ports require STARTTLS) |
-| `imap` | `mail` only, required: `host:port` of the incoming mail server (TLS only) |
-| `password_command` | `mail` only, required: a list of strings (program and arguments) that prints the mailbox password on line 1, run without a shell |
-| `auth_server` | `mail` only, required: the authserv-id in your provider's `Authentication-Results` headers, or `"none"` to skip checks |
-| `folder` | `mail` only: the IMAP folder for replies. Default `INBOX` |
 
 No two workers may share a folder or nest one inside another. If `$MUSE_POOL_CONFIG` is set when you run `muse-task init`, the `authorized_keys` line begins with `env MUSE_POOL_CONFIG=<path>` because `sshd` starts the gate with a minimal environment.
 

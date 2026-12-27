@@ -2,18 +2,13 @@
 
 Muse is Meta's agent app. Each Muse account runs an agent on its own cloud computer, with access to Meta's voice and video models. `muse-pool` lets your coding agents hand self-contained tasks to one or more Muse accounts (**workers**) as files, and receive output files back.
 
-`muse-task submit` assigns each task to the next eligible worker in round-robin order.
-
-There are two kinds of worker:
-
-- **Queue worker** (kind `gate`, the main way): the worker checks a queue folder on your computer once a minute over Tailscale SSH, through a restricted key that runs only `bin/muse-gate`. See [docs/queue-workers.md](queue-workers.md).
-- **Mail worker** (kind `mail`, the second option): for readers who cannot let Muse reach their computer over SSH. `muse-task` emails each task from a verified address to the account's Muse Mail address and reads replies over IMAP. See [docs/mail-workers.md](mail-workers.md).
+`muse-task submit` assigns each task to the next eligible worker in round-robin order. Each worker checks a queue folder on your computer once a minute over Tailscale SSH, through a restricted key that runs only `bin/muse-gate`. See [docs/workers.md](workers.md).
 
 ## What it is for
 
 - **Work only Muse can do:** voice, video, and other outputs of Muse's own models.
 - **Work you can specify in full** and verify by its output files, such as "a 30 second MP3 of this script".
-- **Work that can wait a minute or more:** a queue worker checks once a minute; a mail worker is polled every 30 seconds and replies take minutes.
+- **Work that can wait a minute or more:** a worker checks once a minute.
 
 It is not for work that needs your accounts, private files, or live back-and-forth. A worker sees only its task and input files.
 
@@ -22,19 +17,18 @@ It is not for work that needs your accounts, private files, or live back-and-for
 | Part | Runs on | What it does |
 |---|---|---|
 | `bin/muse-task` | Your computer | The CLI: `workers`, `submit`, `status`, `wait`, `fetch`, `cancel`, `init` |
-| `bin/muse-gate` | Your computer | The SSH gate for queue workers: six verbs confined to one worker's queue folder |
-| `muse_pool/` | Your computer | Shared Python 3.9+ library: `config.py` (settings and limits), `paths.py` (safe file operations), `gate.py` (the six verbs), `runs.py` (run scheduling, back-off, limits, and settling), `pool.py` (worker selection, submit, wait, fetch, cancel, init), `allowance.py` (allowance text parser and mail state), `mail.py` (SMTP/IMAP mail workers), `keys.py` (Ed25519 key parsing), `task.py` (CLI) |
+| `bin/muse-gate` | Your computer | The SSH gate: six verbs confined to one worker's queue folder |
+| `muse_pool/` | Your computer | Shared Python 3.9+ library: `config.py` (settings and limits), `paths.py` (safe file operations), `gate.py` (the six verbs), `runs.py` (run scheduling, back-off, limits, and settling), `pool.py` (worker selection, submit, wait, fetch, cancel, init), `allowance.py` (allowance text parser), `keys.py` (Ed25519 key parsing), `task.py` (CLI) |
 | `workers.example.json` | | Example settings file |
-| `worker/setup-message.md` | The worker | First setup message for a new queue worker |
-| `worker/charter.md` | The worker | The fixed limits and wake prompt for a queue worker |
+| `worker/setup-message.md` | The worker | First setup message for a new worker |
+| `worker/charter.md` | The worker | The fixed limits and wake prompt for a worker |
 | `worker/how-to-work.md` | Your computer -> worker | The step-by-step task guide printed by `muse-gate claim` on every run |
 | `worker/hook.sh` | The worker | The 1-minute hook script: sends what `subscription-status status` prints to `gate watch`, and passes its one-line answer (`wake: ...` or `silent: ...`) to Muse |
 | `worker/gate` | The worker | Small wrapper around `mac-ssh.sh` that quotes arguments cleanly |
 | `worker/mac-ssh.sh`, `worker/proxy_connect.py` | The worker | SSH wrapper and Tailscale proxy relay, carried inside `worker/setup-message.md` |
-| `worker/mail-protocol.md` | The worker, by email | Rules placed at the top of every mail task email |
 | `tests/` | | Unit tests |
 
-## How a queue task travels
+## How a task travels
 
 ```
 your computer                                     the worker (a Muse cloud computer)
@@ -44,7 +38,7 @@ muse-task submit  -> ~/muse-pool/<worker>/inbox/<id>/
 muse-task wait / fetch  <- done/<id>/ (or failed/)
 ```
 
-A queue worker's folder (`~/muse-pool/<worker>/` unless `root` says another) holds:
+A worker's folder (`~/muse-pool/<worker>/` unless `root` says another) holds:
 
 ```
 inbox/<id>/        a waiting task: task.md and in/ with input files
@@ -90,16 +84,15 @@ title: "Narrate the intro"
 
 `muse-task submit` without `--worker` picks the next eligible worker after the last one picked (stored under a lock in `~/.local/state/muse-task/state.json`). A worker is eligible when:
 
-- It is `enabled` and its folders exist.
-- For a queue worker: its heartbeat in `.alive` is less than 5 minutes (`300` seconds) old and says `ok`, no `STOP` file exists, and it has fewer than two unanswered wakes (`ignored_wakes < 2`).
-- For a mail worker: the task email fits within 24 MB. Mail workers have no heartbeat or `STOP` file.
+- It is `enabled` and its queue folders exist.
+- Its heartbeat in `.alive` is less than 5 minutes (`300` seconds) old and says `ok`, no `STOP` file exists, and it has fewer than two unanswered wakes (`ignored_wakes < 2`).
 - Its allowance is not known to be at or over 95% of its weekly limit.
 
-When at least one usable worker has a fresh allowance report under 95% (less than 10 minutes old), only workers with a good report are eligible. When no usable worker has a good report, workers with no report (including a queue worker whose `status.json` is old, unreadable, or failed) are eligible so an allowance check error never stalls the pool. `--worker NAME` bypasses round-robin order and allowance filtering (printing any allowance warning to stderr), but the worker must still be usable. If no worker can take the task, `submit` exits 75 with the reason for each worker.
+When at least one usable worker has a fresh allowance report under 95% (less than 10 minutes old), only workers with a good report are eligible. When no usable worker has a good report, workers with no report (including one whose `status.json` is old, unreadable, or failed) are eligible so an allowance check error never stalls the pool. `--worker NAME` bypasses round-robin order and allowance filtering (printing any allowance warning to stderr), but the worker must still be usable. If no worker can take the task, `submit` exits 75 with the reason for each worker.
 
 ## Allowance tracking
 
-Allowance is parsed by `muse_pool/allowance.py` from the output of `subscription-status status`. Here is a made-up sample:
+`worker/hook.sh` pipes `subscription-status status` straight into `gate watch`. `muse-gate` parses the raw text (`muse_pool/allowance.py`, `parse_text`, up to 4 KiB) and writes `status.json` in the worker's queue folder. Here is a made-up sample of what the command prints:
 
 ```
 The user does not have a subscription.
@@ -108,15 +101,4 @@ Weekly limit resets Jan 18 at 10:00 AM +00
 Additional tokens: 0% used (10B tokens left)
 ```
 
-The parser reads the usage, reset, and additional-tokens lines (skipping unrecognized lines, including lines in other languages, up to 12 non-empty lines). It picks the year that places the reset soonest after `checked_at`. If the reset line names a time zone other than `UTC` or `GMT` (such as `CST`), `weekly_resets_at` is stored as `null` while keeping the usage percentage.
-
-- **Queue workers:** `worker/hook.sh` pipes `subscription-status status` straight into `gate watch`. `muse-gate` parses the raw text (`parse_text`, up to 4 KiB) and writes `status.json` in the worker's queue folder. A report under 10 minutes old with `ok: true` and `weekly_used_percent < 95` is good; `>= 95` marks the worker ineligible; an old, unreadable, or missing report counts as no report.
-- **Mail workers:** every mail task ends with this request:
-
-  When you finish, end your result with what `subscription-status status` prints, between a line `--- allowance ---` and a line `--- end ---`.
-
-  When `status`, `wait`, or `fetch` reads a mail reply, `muse-task` parses the last `--- allowance ---` ... `--- end ---` block and saves the newest reading per worker in `~/.local/state/muse-task/allowance.json`. A reading at or over 95% with a known UTC reset holds until that reset; a reading under 95% (or with `weekly_resets_at` null) counts while under 10 minutes old.
-
-## Mail workers
-
-A mail worker needs no SSH access and no queue. `muse-task submit` sends an email containing `worker/mail-protocol.md`, the task, and `in.zip` (inputs up to about 18 MB zipped, 24 MB total email) from your verified address to the account's Muse Mail address. `status`, `wait`, and `fetch` read replies over read-only IMAP and store records under `<root>/<id>/`. See [docs/mail-workers.md](mail-workers.md) for the full setup and format.
+The parser reads the usage, reset, and additional-tokens lines (skipping unrecognized lines, including lines in other languages, up to 12 non-empty lines). It picks the year that places the reset soonest after `checked_at`. If the reset line names a time zone other than `UTC` or `GMT` (such as `CST`), `weekly_resets_at` is stored as `null` while keeping the usage percentage. A report under 10 minutes old with `ok: true` and `weekly_used_percent < 95` is good; `>= 95` marks the worker ineligible; an old, unreadable, or missing report counts as no report.

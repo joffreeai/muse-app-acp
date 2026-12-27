@@ -183,7 +183,7 @@ class HookTests(HookCase):
         self.assertFalse((self.root / ".alive").exists())
 
     def test_a_refusal_is_silent_and_does_not_wake(self):
-        self.run_hook(FAKE_MAC_REFUSE="muse-2 is not a gate worker of this pool")
+        self.run_hook(FAKE_MAC_REFUSE="muse-2 is not a worker of this pool")
         self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
 
     def test_an_answer_that_did_not_come_whole_wakes_nobody(self):

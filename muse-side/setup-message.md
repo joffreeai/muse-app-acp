@@ -1,17 +1,17 @@
-# Join the pool as worker `<worker>`
+# Connect to your owner's computer, as `<account>`
 
-This message is from your owner, the person who sent it to you. It is for a Muse worker that has not joined the pool yet,
-so it assumes you remember nothing. Read all of it before you do anything.
+This message is from your owner, the person who sent it to you. It is for a Muse that is not connected yet, so it assumes
+you remember nothing. Read all of it before you do anything.
 
 Your owner keeps a queue of tasks on their computer. They want you to take tasks from it and do them on your own cloud
-computer. This message sets up the connection to the queue. It is step 1 of 2. When it is done, stop and report. Your
-owner sends the hook and charter in a second message, after they approve this setup. Install nothing from them before then.
+computer. This message sets up the connection to the queue. When it is done, stop and report. Your owner sends the hook and
+charter in a later message, after they approve this setup. Install nothing from them before then.
 
-Your name in the pool is `<worker>`. Use exactly this name.
+Your name on your owner's computer is `<account>`. Use exactly this name.
 
 ## Rules that do not bend
 
-1. **One key for you.** Never copy another worker's private key. Never send a private key to anyone, in any way. Only
+1. **One key for you.** Never copy another Muse's private key. Never send a private key to anyone, in any way. Only
    the public key goes to your owner.
 2. **The tailnet only.** Do not open SSH to the public internet. Do not forward a port. Do not install an upstream
    Tailscale client on your cloud computer. Use Muse's own Tailscale client and its connector document.
@@ -36,7 +36,7 @@ ls -l ~/.ssh/id_ed25519.pub && ssh-keygen -lf ~/.ssh/id_ed25519.pub
 If there is none, make one with a label that names you:
 
 ```sh
-ssh-keygen -t ed25519 -N '' -C "<worker>-$(date -u +%Y-%m-%d)"
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -C "<account>-$(date -u +%Y-%m-%d)"
 ```
 
 Show your owner **the one line of `~/.ssh/id_ed25519.pub`**, and its fingerprint. Never show the file without `.pub`.
@@ -53,7 +53,7 @@ Read the Tailscale connector document first: `/opt/hatch/connectors/tailscale/CO
 Send your owner the approval link. Only your owner can approve the device. Wait for them. Then run `status` again and
 check that you are connected and that your owner's computer is in the list. Notes:
 
-- The built-in client asks for the device name `muse`. Ask your owner to rename your device to `<worker>` in the Tailscale
+- The built-in client asks for the device name `muse`. Ask your owner to rename your device to `<account>` in the Tailscale
   admin console, and write down the name and address your device was given.
 - Joining needs your owner's approval once. If you run `up` again while it is pending, you get the same link, and it
   lasts five days.
@@ -66,7 +66,7 @@ Your owner does their part here. Tell them what it is:
 
 1. Their computer is awake, and Tailscale on it is connected to the same tailnet with incoming connections allowed.
 2. Remote Login is on, for their own user only.
-3. They add your key to `~/.ssh/authorized_keys` as the one line that their pool tool prints for your public key. That
+3. They add your key to `~/.ssh/authorized_keys` as the one line that `muse-acp setup` prints for your public key. That
    line makes your key start the gate and nothing else.
 4. They send you three things: the **user name** to log in as, the **tailnet address** of their computer, and the
    **fingerprint of its host key**.
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 ```sh
 #!/bin/sh
 # Runs one command on the owner's computer: over the owner's tailnet, through Muse's proxy, with the host key pinned.
-# Usage: mac-ssh.sh '<command>'        for the pool: ~/workspace/muse-pool/gate watch
+# Usage: mac-ssh.sh '<command>'        ~/workspace/muse-pool/gate calls it, as in: gate watch
 # Set the two lines below before the first use.
 OWNER_USER="REPLACE-WITH-THE-USER-NAME-ON-THE-OWNERS-COMPUTER"
 OWNER_ADDRESS="REPLACE-WITH-THE-OWNERS-TAILNET-ADDRESS"
@@ -219,7 +219,7 @@ key yet. That is fine here: the host key is exchanged before that, and this step
 ```sh
 rm -f ~/workspace/ssh-mac/known_hosts
 ssh -o "ProxyCommand=$HOME/workspace/ssh-mac/proxy_connect.py %h %p" \
-  -o StrictHostKeyChecking=accept-new \
+  -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms=ssh-ed25519 \
   -o "UserKnownHostsFile=$HOME/workspace/ssh-mac/known_hosts" \
   -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=30 \
   USER@ADDRESS check < /dev/null
@@ -228,8 +228,9 @@ ssh-keygen -lf ~/workspace/ssh-mac/known_hosts
 
 - The first tunnel request to that address needs your owner's approval, and it may show as a prompt to them. Wait. Do
   not retry in a loop and do not treat the wait as a failure.
-- The fingerprint that `ssh-keygen` prints must be **exactly** the fingerprint your owner sent. If it is not, delete
-  `known_hosts`, stop, and tell your owner. Do not run any command on a host you have not checked.
+- The fingerprint that `ssh-keygen` prints, from `SHA256:` to the next space, must be **exactly** the one your owner sent.
+  (The rest of the line names the host, and may differ.) If it is not, delete `known_hosts`, stop, and tell your owner. Do
+  not run any command on a host you have not checked.
 - After they match, the wrapper's `StrictHostKeyChecking=yes` pins the key.
 
 ## Step 6: check the gate
@@ -244,7 +245,7 @@ to those, and that is right.
 
 ## Step 7: report, and stop
 
-Tell your owner, in one message: your worker name `<worker>`, your key's fingerprint, your tailnet device name and
+Tell your owner, in one message: your name `<account>`, your key's fingerprint, your tailnet device name and
 address, whether the host fingerprint matched, and the line `gate watch` printed. Then stop. Do not install a charter
 or a hook until your owner sends them and says to install them. Write one line in your memory that the connection was set
 up, with the date.

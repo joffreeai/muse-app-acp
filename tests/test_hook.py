@@ -1,4 +1,4 @@
-"""The worker's hook and gate wrapper, run for real under bash against the real `bin/muse-gate`.
+"""Muse's hook and gate wrapper, run for real under bash against the real `bin/muse-gate`.
 
     python3 -m unittest discover -s tests -v
 
@@ -14,10 +14,10 @@ import sys
 import unittest
 from datetime import timedelta
 
-from support import SKILL, PoolTestCase, config, pool
+from support import SKILL, AccountTestCase, config, tasks
 
-HOOK = SKILL / "worker" / "hook.sh"
-GATE_WRAPPER = SKILL / "worker" / "gate"
+HOOK = SKILL / "muse-side" / "hook.sh"
+GATE_WRAPPER = SKILL / "muse-side" / "gate"
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
 
 
@@ -43,7 +43,7 @@ printf '%s\\n' "$*" >> "$HOOK_CALLS"
 [ -n "${FAKE_MAC_FAIL:-}" ] && exit 255
 [ -n "${FAKE_MAC_REFUSE:-}" ] && { printf 'refused: %s\\n' "$FAKE_MAC_REFUSE" >&2; exit 2; }
 [ -n "${FAKE_MAC_SAYS:-}" ] && { printf '%s\\n' "$FAKE_MAC_SAYS"; exit "${FAKE_MAC_CODE:-0}"; }
-SSH_ORIGINAL_COMMAND="$*" PYTHONPATH="$TEST_SITE" exec "$TEST_PYTHON" "$TEST_GATE" "$TEST_WORKER"
+SSH_ORIGINAL_COMMAND="$*" PYTHONPATH="$TEST_SITE" exec "$TEST_PYTHON" "$TEST_GATE" "$TEST_ACCOUNT"
 """
 
 FAKE_ALLOWANCE = """\
@@ -67,24 +67,24 @@ except subprocess.TimeoutExpired:
 SITECUSTOMIZE = f"""\
 import os, sys
 sys.path.insert(0, {str(SKILL)!r})
-from muse_pool import gate
+from muse_acp import gate
 if "TEST_WATCH_SECONDS" in os.environ:
     gate.WATCH_SECONDS = float(os.environ["TEST_WATCH_SECONDS"])
 """
 
 
-class HookCase(PoolTestCase):
+class HookCase(AccountTestCase):
     def setUp(self):
         super().setUp()
-        self.pool_of("muse-2")
-        self.root = self.worker("muse-2").root
+        self.set_up("muse-2")
+        self.root = self.account("muse-2").root
         self.shims = self.home / "shims"
         self.shims.mkdir()
         self.site = self.home / "site"
         self.site.mkdir()
         (self.site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
 
-        # Install the real worker/gate and the stand-in mac-ssh.sh at the paths the worker uses.
+        # Install the real muse-side/gate and the stand-in mac-ssh.sh at the paths that Muse uses.
         (self.home / "workspace" / "muse-pool").mkdir(parents=True)
         (self.home / "workspace" / "ssh-mac").mkdir(parents=True)
         self.gate_bin = self.home / "workspace" / "muse-pool" / "gate"
@@ -118,7 +118,7 @@ class HookCase(PoolTestCase):
             "TEST_PYTHON": sys.executable,
             "TEST_GATE": str(SKILL / "bin" / "muse-gate"),
             "TEST_SITE": str(self.site),
-            "TEST_WORKER": "muse-2",
+            "TEST_ACCOUNT": "muse-2",
             "TEST_WATCH_SECONDS": "0",
         }
         settings.update(more)
@@ -148,10 +148,10 @@ class HookTests(HookCase):
         self.assertEqual(state, "ok")
         self.assertLess((config.now_utc() - config.parse_iso(stamp)).total_seconds(), 30)
         report = json.loads((self.root / "status.json").read_text())
-        self.assertEqual((report["worker"], report["ok"], report["weekly_used_percent"], report["extra_used_percent"]),
+        self.assertEqual((report["account"], report["ok"], report["weekly_used_percent"], report["extra_used_percent"]),
                          ("muse-2", True, 25, 0))
-        view = pool.decide([pool.inspect(self.worker("muse-2"))])[0]
-        self.assertEqual((view["usable"], view["allowance"], view["eligible"]), (True, "good", True))
+        view = tasks.look(self.account("muse-2"))
+        self.assertEqual((view["problem"], view["used_percent"]), (None, 25))
 
     def test_wake_when_a_task_waits(self):
         self.put_task("muse-2", "task-one")
@@ -165,7 +165,7 @@ class HookTests(HookCase):
         (self.root / "STOP").write_text("")
         self.put_task("muse-2", "task-one")
         self.run_hook()
-        self.assertEqual(self.one(), ("silent", "the owner stopped this worker", {}))
+        self.assertEqual(self.one(), ("silent", "your owner stopped this account", {}))
         self.assertTrue((self.root / ".alive").read_text().endswith(" stopped\n"))
 
     def test_dry_run_asks_nothing_and_touches_nothing(self):
@@ -183,7 +183,7 @@ class HookTests(HookCase):
         self.assertFalse((self.root / ".alive").exists())
 
     def test_a_refusal_is_silent_and_does_not_wake(self):
-        self.run_hook(FAKE_MAC_REFUSE="muse-2 is not a worker of this pool")
+        self.run_hook(FAKE_MAC_REFUSE="your owner's computer has no Muse account called 'muse-2'")
         self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
 
     def test_an_answer_that_did_not_come_whole_wakes_nobody(self):
@@ -225,7 +225,7 @@ class HookTests(HookCase):
         self.assertEqual(self.one(), ("wake", tricky, {}))
         self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
 
-    def test_worker_gate_wrapper_quotes_arguments_with_quotes_and_dollar_signs(self):
+    def test_the_gate_wrapper_quotes_arguments_with_quotes_and_dollar_signs(self):
         self.put_task("muse-2", "task-one")
         self.run_hook()
         claim = subprocess.run([str(self.gate_bin), "claim", "task-one", "1"],

@@ -2,7 +2,7 @@
 
     python3 -m unittest discover -s tests -v
 
-The gate runs in this process (`gate.run`), on a pool in a temporary HOME. The last class runs `bin/muse-gate` itself.
+The gate runs in this process (`gate.run`), on an account in a temporary HOME. The last class runs `bin/muse-gate` itself.
 """
 import fcntl
 import hashlib
@@ -20,7 +20,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from support import SKILL, PoolTestCase, config, gate, paths, runs
+from support import SKILL, AccountTestCase, config, gate, paths, runs
 
 CANARY = b"canary-c0ffee-never-logged"          # put in every payload: it must never reach the log
 
@@ -37,14 +37,14 @@ def sample_allowance(percent=25, zone="+00"):
             f"Additional tokens: 0% used (10B tokens left)\n").encode("utf-8")
 
 
-class GateCase(PoolTestCase):
+class GateCase(AccountTestCase):
     def setUp(self):
         super().setUp()
-        self.pool_of("muse-2")
-        self.root = self.worker("muse-2").root
+        self.set_up("muse-2")
+        self.root = self.account("muse-2").root
 
     def claimed(self, task_id="task-one", inputs=None, wakes=1, started=True, **more):
-        """A task the worker has in claimed/, with a `runs` record."""
+        """A task that Muse has in claimed/, with a `runs` record."""
         folder = self.put_task("muse-2", task_id, inputs=inputs, where="claimed", **more)
         stamp = config.iso()
         lines = [f"{stamp} woken"] * wakes
@@ -54,9 +54,9 @@ class GateCase(PoolTestCase):
             (folder / "runs").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return folder
 
-    def watch(self, stdin=b"", worker="muse-2", wait=0, words=None):
+    def watch(self, stdin=b"", account="muse-2", wait=0, words=None):
         with mock.patch.object(gate, "WATCH_SECONDS", wait):
-            return self.gate("watch" if words is None else None, stdin=stdin, worker=worker, words=words)
+            return self.gate("watch" if words is None else None, stdin=stdin, account=account, words=words)
 
     @staticmethod
     def cmd(*words):
@@ -92,7 +92,7 @@ class WatchTests(GateCase):
         run = self.watch(stdin=sample_allowance(percent=17))
         self.assertEqual(run.code, 0, run.err)
         saved = json.loads((self.root / "status.json").read_text())
-        self.assertEqual((saved["worker"], saved["ok"], saved["error"]), ("muse-2", True, None))
+        self.assertEqual((saved["account"], saved["ok"], saved["error"]), ("muse-2", True, None))
         self.assertEqual((saved["weekly_used_percent"], saved["extra_used_percent"]), (17, 0))
         self.assertIsNotNone(config.parse_iso(saved["weekly_resets_at"]))
         self.assertIsNotNone(config.parse_iso(saved["checked_at"]))
@@ -116,7 +116,7 @@ class WatchTests(GateCase):
                 run = self.watch(stdin=data)
                 self.assertEqual((run.code, run.lines), (0, ["silent: no task is waiting"]))
                 saved = json.loads((self.root / "status.json").read_text())
-                self.assertEqual((saved["worker"], saved["ok"], saved["weekly_used_percent"], saved["error"]),
+                self.assertEqual((saved["account"], saved["ok"], saved["weekly_used_percent"], saved["error"]),
                                  ("muse-2", False, None, error))
 
     def test_a_stop_file_stops_it_without_waiting_or_waking(self):
@@ -124,7 +124,7 @@ class WatchTests(GateCase):
         self.put_task("muse-2", "task-one")
         started = time.monotonic()
         run = self.watch(wait=30)
-        self.assertEqual((run.code, run.lines), (0, ["silent: the owner stopped this worker"]))
+        self.assertEqual((run.code, run.lines), (0, ["silent: your owner stopped this account"]))
         self.assertLess(time.monotonic() - started, 3)
         self.assertTrue((self.root / ".alive").read_text().endswith(" stopped\n"))
         self.assertTrue((self.root / "inbox" / "task-one").is_dir())
@@ -300,18 +300,18 @@ class ClaimTests(GateCase):
         self.assertIn("This is run 1 of at most 6.", again.lines[0])
         self.assertEqual(runs.Runs(folder).count, 1)
 
-    def test_the_first_agent_to_claim_gets_the_task(self):
+    def test_the_first_run_to_claim_gets_the_task(self):
         self.claimed("task-one", wakes=2, started=False)
-        self.assertRefused(self.gate("claim task-one 3"), "another agent has this task")
-        self.assertRefused(self.gate("claim task-one abc"), "another agent has this task")
+        self.assertRefused(self.gate("claim task-one 3"), "another run has this task")
+        self.assertRefused(self.gate("claim task-one abc"), "another run has this task")
         run = self.gate("claim task-one 1")
         self.assertEqual(run.code, 0, run.err)
         self.assertIn("This is run 1 of at most 6.", run.lines[0])
-        self.assertRefused(self.gate("claim task-one 2"), "another agent has this task")
+        self.assertRefused(self.gate("claim task-one 2"), "another run has this task")
         self.assertEqual(self.gate("claim task-one 1").lines, run.lines, "it may ask again")
 
         folder = self.claimed("task-two", wakes=0)
-        self.assertRefused(self.gate("claim task-two 0"), "another agent has this task")
+        self.assertRefused(self.gate("claim task-two 0"), "another run has this task")
         self.assertFalse((folder / "runs").exists(), "nobody was woken for it, so no run starts")
 
     def test_missing_unclaimed_bad_ids_and_wrong_args_are_refused(self):
@@ -367,7 +367,7 @@ class GetTests(GateCase):
         self.assertEqual(self.gate("get task-one in/empty").out, b"")
         self.assertIn("bytes=" + str(len(self.big)), self.gate_log()[-2])
 
-    def test_does_not_run_or_expand_what_the_worker_sent(self):
+    def test_does_not_run_or_expand_what_muse_sent(self):
         run = self.gate(self.cmd("get", "task-one", "in/a;b $(touch pwned) `id` *.txt"))
         self.assertEqual((run.code, run.out), (0, b"literal\n"))
         self.assertEqual(self.gate("get task-one in/*.txt").code, 2, "a glob is a name, not a pattern")
@@ -565,6 +565,19 @@ class PutTests(GateCase):
         self.assertEqual(self.gate("put task-one out/f.txt 2000", Dropping()).code, 1)
         self.assertEqual((self.out / "f.txt").read_bytes(), b"good", "a failed replacement keeps the old file")
 
+    def test_a_connection_that_hangs_is_given_up_and_its_room_is_free(self):
+        """Muse's computer went away in the middle of a file. No end of the file ever comes."""
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        for first in (b"", b"12345"):
+            with self.subTest(first=first), mock.patch.object(gate, "SILENCE_MAX", 0.2):
+                os.write(writer, first)
+                run = self.gate("put task-one out/film.mp4 1000000", gate.Incoming(reader))
+                self.assertEqual((run.code, run.out), (1, b""))
+                self.assertIn("error: nothing came for 0.2 seconds, so nothing was kept: send it again", run.err)
+                self.assertEqual(self.leftovers(), [])
+
     def test_refuses_paths_that_climb_or_collide(self):
         for relpath in ("../x", "a/../../x", "/abs", "", "a//b", "x" * 256, "a/" * 8 + "b", "tab\there"):
             with self.subTest(relpath=relpath):
@@ -638,7 +651,7 @@ class Parts:
 
 
 class SideBySideTests(GateCase):
-    """Several calls at once: an agent that sends files side by side, and the owner's own commands in between."""
+    """Several calls at once: a run that sends files side by side, and a cancel in between."""
 
     def in_background(self, call):
         """Start a call in a thread. Returns a function that waits for it and gives its result."""
@@ -733,15 +746,15 @@ class SideBySideTests(GateCase):
             newer.go.set()
             self.assertEqual(result().code, 0)
 
-    def test_a_late_agent_and_a_new_wake_at_the_same_moment(self):
-        """The agent of wake 1 asks just as the hook is told to wake another one: only the first to ask gets the task."""
+    def test_a_late_run_and_a_new_wake_at_the_same_moment(self):
+        """The run of wake 1 asks just as the hook is told to wake another one: only the first to ask gets the task."""
         folder = self.claimed("task-one", wakes=1, started=False)
         late = self.while_locked(lambda: self.gate("claim task-one 1"), lambda: runs.note(folder, "woken"))
         self.assertEqual(late.code, 0, late.err)
-        self.assertRefused(self.gate("claim task-one 2"), "another agent has this task")
+        self.assertRefused(self.gate("claim task-one 2"), "another run has this task")
         self.assertEqual(runs.Runs(folder).count, 1)
 
-    def test_two_agents_claim_at_the_same_moment(self):
+    def test_two_runs_claim_at_the_same_moment(self):
         folder = self.claimed("task-one", wakes=2, started=False)
         with runs.locked(self.root):
             calls = [self.in_background(lambda number=number: self.gate(f"claim task-one {number}")) for number in (1, 2)]
@@ -800,7 +813,7 @@ class TouchTests(GateCase):
 
 
 class FinishTests(GateCase):
-    def test_each_agent_status_goes_to_its_folder(self):
+    def test_each_status_goes_to_its_folder(self):
         for status, place in (("done", "done"), ("blocked", "done"), ("cancelled", "done"), ("failed", "failed")):
             with self.subTest(status=status):
                 task_id = f"task-{status}"
@@ -854,7 +867,7 @@ class FinishTests(GateCase):
         self.assertEqual(self.tree(folder), before)
 
     def test_a_result_that_comes_short_does_not_end_the_task(self):
-        """Muse may cut the agent off in the middle of its last command: then the task gets another run, not half a result."""
+        """Muse may cut the run off in the middle of its last command: then the task gets another run, not half a result."""
         folder = self.claimed("task-one")
         before = self.tree(folder)
         for came in (b"", b"The res", b"The result. And more"):
@@ -867,7 +880,7 @@ class FinishTests(GateCase):
 
     def test_an_unclaimed_task_cannot_be_finished(self):
         self.put_task("muse-2", "task-late")
-        for status in gate.AGENT_STATUSES:
+        for status in gate.MUSE_STATUSES:
             with self.subTest(status=status):
                 self.assertRefused(self.gate_finish(f"task-late {status}", b"x"), "you do not have this task")
         self.assertTrue((self.root / "inbox" / "task-late").is_dir())
@@ -932,24 +945,13 @@ class CommandTests(GateCase):
             with self.subTest(command=text):
                 self.assertEqual(self.gate(text).code, 2)
 
-    def test_only_a_worker_listed_in_the_settings_is_served(self):
-        self.settings("muse-2")
-        self.assertRefused(self.watch(worker="muse-9"), "not a worker of this pool")
-        self.assertRefused(self.watch(worker="../muse-2"), "one worker's name")
-        self.assertRefused(self.watch(worker="Muse-2"), "one worker's name")
-        self.assertRefused(self.watch(worker="muse-2\n"), "one worker's name")
-
-    def test_a_disabled_worker_is_still_served(self):
-        self.settings({"name": "muse-2", "enabled": False})
-        self.assertEqual(self.watch().code, 0)
-
-    def test_a_missing_or_broken_settings_file_is_refused_without_details(self):
-        config.settings_path().write_text("{not json")
-        run = self.watch()
-        self.assertRefused(run, "settings cannot be used")
-        self.assertIn("settings:", "\n".join(self.gate_log()), "the owner finds the reason in the log")
-        config.settings_path().unlink()
-        self.assertRefused(self.watch(), "settings cannot be used")
+    def test_only_an_account_with_a_folder_is_served(self):
+        for name in ("muse-9", "../muse-2", "Muse-2", "muse-2\n", ""):
+            with self.subTest(name=name):
+                self.assertRefused(self.watch(account=name), "has no Muse account called")
+        (self.home / "muse-acp" / "muse-link").symlink_to(self.root)
+        self.assertRefused(self.watch(account="muse-link"), "has no Muse account called")
+        self.assertEqual(sorted(path.name for path in (self.home / "muse-acp").iterdir()), ["muse-2", "muse-link"])
 
     def test_an_error_of_this_computer_exits_1_and_a_bug_leaves_no_traceback(self):
         def broken(self_, args):
@@ -977,7 +979,7 @@ class CommandTests(GateCase):
         self.assertEqual(run.code, 1)
         self.assertNotIn("Traceback", run.err)
 
-    def test_main_needs_at_least_a_worker_name(self):
+    def test_main_needs_an_account_s_name(self):
         err = io.StringIO()
         with mock.patch("sys.stderr", err):
             self.assertEqual(gate.main([]), 2)
@@ -1029,30 +1031,23 @@ class LogTests(GateCase):
 
     def test_the_log_is_private(self):
         self.watch()
-        folder = config.gate_log_dir()
-        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(os.stat(folder / "muse-2.log").st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.root / "gate.log").st_mode), 0o600)
 
     def test_a_log_over_1_mib_is_rotated_once(self):
-        folder = config.gate_log_dir()
-        folder.mkdir(parents=True)
-        (folder / "muse-2.log").write_bytes(b"old line\n" * (gate.LOG_MAX // 9 + 10))
+        (self.root / "gate.log").write_bytes(b"old line\n" * (gate.LOG_MAX // 9 + 10))
         self.watch()
         self.assertEqual(len(self.gate_log()), 1)
-        self.assertTrue((folder / "muse-2.log.1").is_file())
+        self.assertTrue((self.root / "gate.log.1").is_file())
 
     def test_a_log_that_cannot_be_written_changes_nothing_for_the_call(self):
-        (self.home / ".local").mkdir()
-        (self.home / ".local" / "state").write_text("a file where the log folder would be")
+        (self.root / "gate.log").mkdir()
         run = self.watch()
         self.assertEqual((run.code, run.lines), (0, ["silent: no task is waiting"]))
 
     def test_a_symlinked_log_is_not_followed(self):
-        folder = config.gate_log_dir()
-        folder.mkdir(parents=True)
         victim = self.home / "victim.txt"
         victim.write_text("keep")
-        os.symlink(victim, folder / "muse-2.log")
+        os.symlink(victim, self.root / "gate.log")
         self.assertEqual(self.watch().code, 0)
         self.assertEqual(victim.read_text(), "keep")
 
@@ -1072,7 +1067,7 @@ class ProcessTests(GateCase):
         (self.root / "STOP").write_text("")
         done = self.run_gate("watch")
         self.assertEqual((done.returncode, done.stdout, done.stderr),
-                         (0, b"silent: the owner stopped this worker\n", b""))
+                         (0, b"silent: your owner stopped this account\n", b""))
 
     def test_a_whole_task_through_the_program_via_env_and_via_argv(self):
         self.put_task("muse-2", "task-one", inputs={"in.txt": b"hello"})
@@ -1093,7 +1088,7 @@ class ProcessTests(GateCase):
         done = self.run_gate(command=None)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (2, b"", b"refused: no command was sent\n"))
 
-    def test_no_worker_argument_or_unknown_verb_is_a_refusal(self):
+    def test_no_account_or_an_unknown_verb_is_a_refusal(self):
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "watch"}
         for argv in ([], ["muse-2", "extra"]):
             done = subprocess.run([str(SKILL / "bin" / "muse-gate")] + argv, capture_output=True, env=env, timeout=60)
@@ -1105,7 +1100,7 @@ class ProcessTests(GateCase):
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "watch"}
         done = subprocess.run([sys.executable, str(SKILL / "bin" / "muse-gate"), "muse-2"],
                               input=b"", capture_output=True, env=env, timeout=60)
-        self.assertEqual((done.returncode, done.stdout), (0, b"silent: the owner stopped this worker\n"))
+        self.assertEqual((done.returncode, done.stdout), (0, b"silent: your owner stopped this account\n"))
 
 
 if __name__ == "__main__":

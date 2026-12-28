@@ -5,8 +5,6 @@ email address, tailnet address, host key fingerprint, thread id, or other reposi
 that would otherwise match themselves are built from fragments, and an optional git-ignored `tests/denylist.private.txt`
 can hold extra local regular expressions (one per line, ignoring blank lines and `#` comments).
 """
-import argparse
-import json
 import os
 import re
 import shutil
@@ -15,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from support import SKILL, config, gate, pool, runs, task
+from support import SKILL, agent, cli, config, gate, runs, tasks
 
 PRIVATE_DENYLIST = "tests/denylist.private.txt"
 SHARED_OUT = {PRIVATE_DENYLIST}       # every published file in this public repo is scanned
@@ -27,8 +25,9 @@ def joined(*parts):
 
 
 COMPANY = re.compile(joined("(?i)joff", "ree"))
-ALLOWED_REPO = re.compile(joined("(?i)joff", "reeai/muse-pool(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])"))
-OTHER_REPO = re.compile(joined("(?i)joff", "reeai/(?!muse-pool(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-]))[A-Za-z0-9._-]+"))
+OUR_REPO = r"muse-app-acp(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"
+ALLOWED_REPO = re.compile(joined("(?i)joff", "reeai/", OUR_REPO))
+OTHER_REPO = re.compile(joined("(?i)joff", "reeai/(?!", OUR_REPO, ")[A-Za-z0-9._-]+"))
 COMPANY_ALLOWED = {"LICENSE", "README.md"}
 
 FORBIDDEN = {
@@ -88,16 +87,19 @@ def read(relative):
         return stream.read()
 
 
+def texts():
+    """Every document, and every text for Muse."""
+    return [relative for relative, _ in shared_files() if relative.endswith(".md")]
+
+
 class ShareableTests(unittest.TestCase):
     def test_there_are_files_to_scan(self):
         names = [relative for relative, _ in shared_files()]
         for expected in ("SKILL.md", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE",
-                         "docs/how-it-works.md", "docs/workers.md", "docs/commands.md",
-                         "docs/security.md", "docs/troubleshooting.md", ".github/workflows/test.yml",
-                         ".github/ISSUE_TEMPLATE/setup-report.md", "worker/charter.md", "worker/how-to-work.md",
-                         "worker/hook.sh", "worker/gate", "worker/setup-message.md",
-                         "bin/muse-gate", "bin/muse-task", "muse_pool/gate.py", "muse_pool/runs.py",
-                         "tests/test_docs.py", "tests/test_runs.py", "workers.example.json"):
+                         "docs/setup.md", "docs/how-it-works.md", "docs/gate.md", "docs/security.md", "docs/troubleshooting.md",
+                         ".github/workflows/test.yml", ".github/ISSUE_TEMPLATE/setup-report.md", "muse-side/charter.md",
+                         "muse-side/how-to-work.md", "muse-side/hook.sh", "muse-side/gate", "muse-side/setup-message.md",
+                         "bin/muse-gate", "bin/muse-acp", "muse_acp/gate.py", "muse_acp/agent.py", "tests/test_docs.py"):
             self.assertIn(expected, names)
 
     def test_nothing_personal_is_in_a_published_file(self):
@@ -159,7 +161,7 @@ class ShareableTests(unittest.TestCase):
             with self.subTest(what=what):
                 self.assertIsNotNone(FORBIDDEN[what].search(text))
         self.assertIsNone(FORBIDDEN["a tailnet address"].search("100.63.1.2 and 100.128.1.2"))
-        repo_url = joined("https://github.com/joff", "reeai/muse-pool")
+        repo_url = joined("https://github.com/joff", "reeai/muse-app-acp")
         self.assertIsNone(OTHER_REPO.search(repo_url))
         self.assertIsNone(OTHER_REPO.search(repo_url + "."))
         self.assertIsNone(OTHER_REPO.search(repo_url + "/issues"))
@@ -172,94 +174,86 @@ class ShareableTests(unittest.TestCase):
         self.assertFalse(allows_email("muse.ai"))
 
 
-class SkillFileTests(unittest.TestCase):
+class TextTests(unittest.TestCase):
     def test_skill_md_has_a_name_and_one_line_description(self):
         text = read("SKILL.md")
         self.assertTrue(text.startswith("---\n"))
         front = text.split("\n---", 1)[0].splitlines()[1:]
         fields = dict(line.split(": ", 1) for line in front)
-        self.assertEqual(fields["name"], "muse-pool")
+        self.assertEqual(fields["name"], "muse-app-acp")
         self.assertTrue(40 < len(fields["description"]) <= 1024, len(fields["description"]))
         self.assertEqual(sorted(fields), ["description", "name"])
 
-    def test_every_command_of_muse_task_is_in_skill_md_and_the_docs(self):
-        parser = task.build_parser()
-        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction)).choices
-        self.assertEqual(sorted(commands), ["cancel", "fetch", "init", "status", "submit", "wait", "workers"])
-        for name in commands:
-            with self.subTest(command=name, file="SKILL.md"):
-                self.assertIn(f"muse-task {name}", read("SKILL.md"))
-            with self.subTest(command=name, file="docs/commands.md"):
-                self.assertRegex(read("docs/commands.md"), rf"`{name}\b")
+    def test_the_texts_name_the_commands_there_are(self):
+        """`muse-acp <word>` is a command, wherever a text says it."""
+        commands = {"serve", "setup", "status"}
+        self.assertEqual(set(re.findall(r"^    muse-acp (\w+)", cli.__doc__, re.M)), commands)
+        named = set()
+        for relative in texts():
+            for command in re.findall(r"muse-acp (?=[a-z])([a-z]+)", read(relative)):
+                named.add(command)
+                with self.subTest(file=relative, command=command):
+                    self.assertIn(command, commands)
+        self.assertEqual(named, commands)
 
-    def test_every_verb_of_the_gate_is_in_the_docs_and_agent_verbs_in_how_to_work(self):
+    def test_every_verb_of_the_gate_is_in_the_docs_and_the_agent_s_in_how_to_work(self):
         self.assertEqual(sorted(gate.VERBS), ["claim", "finish", "get", "put", "touch", "watch"])
-        workers_doc = read("docs/workers.md")
         for verb in gate.VERBS:
-            with self.subTest(verb=verb, file="docs/workers.md"):
-                self.assertRegex(workers_doc, rf"`{verb}[ `]")
-        guide = read("worker/how-to-work.md")
+            with self.subTest(verb=verb):
+                self.assertRegex(read("docs/gate.md"), rf"(?m)^\| `{verb}[ `]")
+        guide = read("muse-side/how-to-work.md")
         for verb in ("claim", "get", "put", "touch", "finish"):
-            with self.subTest(verb=verb, file="worker/how-to-work.md"):
+            with self.subTest(verb=verb, file="muse-side/how-to-work.md"):
                 self.assertIn(f"gate {verb}", guide)
-
-    def test_every_option_of_init_and_submit_is_in_the_docs(self):
-        parser = task.build_parser()
-        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction)).choices
-        commands_doc = read("docs/commands.md")
-        for name in ("init", "submit"):
-            for action in commands[name]._actions:
-                for option in action.option_strings:
-                    if option.startswith("--") and option != "--help":
-                        with self.subTest(command=name, option=option):
-                            self.assertRegex(commands_doc, rf"{re.escape(option)}\b")
-
-    def test_every_setting_is_in_the_docs_and_the_example(self):
-        workers_doc = read("docs/workers.md")
-        with open(os.path.join(SKILL, "workers.example.json"), encoding="utf-8") as stream:
-            example = {key for entry in json.load(stream)["workers"] for key in entry}
-        for key in config.WORKER_KEYS:
-            with self.subTest(setting=key):
-                self.assertIn(f"| `{key}` |", workers_doc)
-                self.assertIn(key, example)
-
-    def test_the_exit_codes_in_skill_md_are_the_commands(self):
-        documented = {int(code) for code in re.findall(r"^\| `(\d+)` \|", read("SKILL.md"), re.M)}
-        self.assertEqual(documented, {0, task.REFUSED, task.USAGE, 3, 4, 5, task.NO_WORKER, task.TIMEOUT})
-        self.assertEqual(task.EXIT, {"done": 0, "blocked": 3, "failed": 4, "expired": 4, "invalid": 4, "cancelled": 5})
-        line = next(line for line in read("docs/commands.md").splitlines() if line.startswith("Exit codes:"))
-        for code in documented:
-            self.assertRegex(line, rf"`{code}`")
 
     def test_every_status_is_in_the_docs(self):
         for status in config.STATUSES:
             with self.subTest(status=status):
-                self.assertIn(f"`{status}`", read("docs/workers.md"))
+                self.assertIn(f"`{status}`", read("docs/gate.md"))
 
-    def test_the_paths_the_texts_name_are_there(self):
-        pattern = re.compile(r"`((?:bin|docs|worker|muse_pool|tests)/[A-Za-z0-9_./-]+|workers\.example\.json)`")
-        texts = ["SKILL.md", "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md",
-                 "worker/charter.md", "worker/how-to-work.md", "worker/setup-message.md"]
-        texts += [f"docs/{name}" for name in sorted(os.listdir(os.path.join(SKILL, "docs"))) if name.endswith(".md")]
-        for relative in texts:
-            for name in pattern.findall(read(relative)):
-                with self.subTest(file=relative, path=name):
-                    self.assertTrue(os.path.exists(os.path.join(SKILL, name)), f"{relative} names {name}")
+    def test_the_messages_that_the_docs_explain_are_the_code_s(self):
+        code = " ".join(read(f"muse_acp/{name}") for name in ("agent.py", "tasks.py", "prompt.py", "gate.py", "runs.py", "report.py"))
+        for relative, phrases in {
+                "docs/troubleshooting.md": ["can't take a task now: ", "it is not set up", " of its weekly allowance is used",
+                                            "Muse last asked for work ", "Muse has not asked for work yet", "Muse did not start after ",
+                                            "you stopped it", "is outside this project", "is hidden, or in a hidden folder",
+                                            "Muse did not get ", "Muse did not do this task", " runs were over",
+                                            "your owner's computer has no Muse account called ", "another run has this task"],
+                "SKILL.md": ["Muse is blocked", "Muse did not do this task", "can't take a task now", "is outside this project", "is hidden"]}.items():
+            for phrase in phrases:
+                with self.subTest(file=relative, phrase=phrase):
+                    self.assertIn(phrase, read(relative))
+                    self.assertIn(phrase, code)
 
-    def test_the_docs_name_every_file_of_the_skill(self):
-        text = read("docs/how-it-works.md")
-        for name in ("bin/muse-task", "bin/muse-gate", "workers.example.json", "worker/setup-message.md",
-                     "worker/charter.md", "worker/how-to-work.md", "worker/hook.sh",
-                     "worker/gate", "worker/mac-ssh.sh", "worker/proxy_connect.py"):
-            with self.subTest(name=name):
-                self.assertIn(name, text)
-        for name in os.listdir(os.path.join(SKILL, "muse_pool")):
-            if name.endswith(".py") and name != "__init__.py":
-                with self.subTest(module=name):
-                    self.assertIn(name, text)
+    def test_the_paths_that_the_texts_name_are_there(self):
+        pattern = re.compile(r"`((?:bin|docs|muse-side|muse_acp|tests)/[A-Za-z0-9_./-]*)`|\]\((?!https?:|#)([^)#]+)(?:#[^)]*)?\)")
+        for relative in texts():
+            for match in pattern.finditer(read(relative)):
+                named = match.group(1) or os.path.join(os.path.dirname(relative), match.group(2))
+                if named in (PRIVATE_DENYLIST, "docs/script.txt", "script.txt", "/full/path/script.txt", "muse-side/out/NAME"):    # samples
+                    continue
+                with self.subTest(file=relative, path=named):
+                    self.assertTrue(os.path.exists(os.path.join(SKILL, named)), f"{relative} names {named}")
+
+    def test_the_links_to_a_heading_lead_to_one(self):
+        def anchors(text):
+            return {re.sub(r"[^\w -]", "", line.lstrip("# ").lower()).replace(" ", "-") for line in text.splitlines() if line.startswith("#")}
+        for relative in texts():
+            for target, heading in re.findall(r"\]\(([^)#:]*)#([^)]+)\)", read(relative)):
+                path = os.path.normpath(os.path.join(os.path.dirname(relative), target)) if target else relative
+                with self.subTest(file=relative, link=f"{target}#{heading}"):
+                    self.assertIn(heading, anchors(read(path)))
+
+    def test_the_docs_name_every_file_of_the_code(self):
+        text = read("docs/how-it-works.md") + read("docs/gate.md")
+        for folder in ("bin", "muse_acp", "muse-side"):
+            for name in os.listdir(os.path.join(SKILL, folder)):
+                if name not in ("__pycache__", "__init__.py", ".DS_Store"):
+                    with self.subTest(file=f"{folder}/{name}"):
+                        self.assertIn(f"`{name}`" if folder == "muse-side" else f"`{folder}/{name}`", text)
 
     def test_the_charter_keeps_each_limit(self):
-        text = " ".join(read("worker/charter.md").lower().split())
+        text = " ".join(read("muse-side/charter.md").lower().split())
         limits = [
             "other than `gate`",
             "accounts, connectors or paired devices",
@@ -277,42 +271,43 @@ class SkillFileTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
-    def test_the_queue_numbers_in_the_docs_are_the_code_s(self):
-        self.assertEqual((runs.RUN_LIMIT, runs.RUN_OVER, runs.MAX_RUNS, runs.START_LIMIT, pool.ALIVE_MAX, gate.WATCH_SECONDS,
-                          gate.TOO_LATE), (600, 660, 6, 300, 300, 50, 90))
-        first_waits = ", ".join(f"{runs.START_LIMIT * times // 60} minutes" for times in (1, 2, 4))
+    def test_the_numbers_in_the_texts_are_the_code_s(self):
+        self.assertEqual((runs.RUN_LIMIT, runs.RUN_OVER, runs.MAX_RUNS, runs.START_LIMIT, tasks.ALIVE_MAX, gate.WATCH_SECONDS),
+                         (600, 660, 6, 300, 300, 50))
+        self.assertEqual((config.MAX_TEXT, config.MAX_FILES, tasks.MAX_INPUTS, gate.MAX_FILE, gate.MAX_TASK, tasks.WEEKLY_LIMIT),
+                         (1 << 20, 1000, 1 << 30, 1 << 30, 2 << 30, 95))
+        self.assertEqual((agent.QUIET_MAX, agent.STUCK_MAX, tasks.DEADLINE.total_seconds(), agent.USED_UP), (150, 900, 86400, -32003))
+        self.assertEqual((runs.START_LIMIT * (2 ** runs.MAX_WAKES - 1), runs.MAX_WAKES, gate.SILENCE_MAX), (75 * 60, 4, 120))
         checks = {
-            "docs/how-it-works.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.RUN_OVER} seconds", f"{runs.MAX_RUNS} runs",
-                                     f"within {runs.START_LIMIT // 60} minutes", first_waits, f"{pool.ALIVE_MAX // 60} minutes",
-                                     f"{gate.TOO_LATE} seconds"],
-            "docs/workers.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.RUN_OVER} seconds", f"{runs.MAX_RUNS} runs",
-                                f"repeats after {runs.START_LIMIT // 60} minutes", f"{pool.ALIVE_MAX // 60} minutes",
-                                f"{gate.WATCH_SECONDS} seconds"],
-            "docs/troubleshooting.md": [f"{runs.RUN_LIMIT // 60} minutes", f"{runs.MAX_RUNS} runs",
-                                        first_waits, f"starting at {runs.START_LIMIT // 60} minutes",
-                                        f"{pool.ALIVE_MAX // 60} minutes"],
-            "worker/how-to-work.md": [f"{runs.RUN_LIMIT // 60} minutes"],
-            "worker/setup-message.md": [f"{gate.WATCH_SECONDS} seconds"],
+            "README.md": ["after 10 minutes", "six runs", "1 GiB of files to Muse and 2 GiB back", "95%"],
+            "docs/how-it-works.md": ["10 minutes", "660 seconds", "Six runs", "24 hours", "after 5 minutes, then after 10 and after 20",
+                                     "the fourth one in a row", "75 minutes", "after two wakes", "95%",
+                                     "for over 5 minutes", "150 seconds", "for 15 minutes", "`-32003`"],
+            "docs/gate.md": ["after 10 minutes", "660 seconds", "| 6 |", "after 5 minutes, then after 10 and after 20", "After 4 in a row", "24 hours", "50 seconds",
+                             "after 2 minutes",
+                             "1 MiB each", "1 GiB together, 1000 files", "2 GiB together, 1000 files", "255 bytes, 8 levels", "95%"],
+            "docs/troubleshooting.md": ["95%", "its 6 runs were over"],
+            "muse-side/how-to-work.md": ["10 minutes"],
+            "muse-side/setup-message.md": ["50 seconds"],
         }
         for relative, phrases in checks.items():
-            text = read(relative)
             for phrase in phrases:
                 with self.subTest(file=relative, phrase=phrase):
-                    self.assertIn(phrase, text)
+                    self.assertIn(phrase, read(relative))
 
 
-class WorkerFileTests(unittest.TestCase):
+class MuseSideTests(unittest.TestCase):
     def test_programs_start_with_the_right_line_and_run(self):
-        shebangs = {"bin/muse-gate": "#!/usr/bin/python3", "bin/muse-task": "#!/usr/bin/env python3",
-                    "worker/hook.sh": "#!/usr/bin/env bash", "worker/gate": "#!/usr/bin/env python3",
-                    "worker/mac-ssh.sh": "#!/bin/sh", "worker/proxy_connect.py": "#!/usr/bin/env python3"}
+        shebangs = {"bin/muse-gate": "#!/usr/bin/python3", "bin/muse-acp": "#!/usr/bin/python3",
+                    "muse-side/hook.sh": "#!/usr/bin/env bash", "muse-side/gate": "#!/usr/bin/env python3",
+                    "muse-side/mac-ssh.sh": "#!/bin/sh", "muse-side/proxy_connect.py": "#!/usr/bin/env python3"}
         for relative, line in shebangs.items():
             with self.subTest(file=relative):
                 self.assertEqual(read(relative).splitlines()[0], line)
                 self.assertTrue(os.access(os.path.join(SKILL, relative), os.X_OK), f"{relative} is not executable")
 
     def test_the_shell_scripts_parse(self):
-        for relative, shell in (("worker/hook.sh", "bash"), ("worker/mac-ssh.sh", "sh")):
+        for relative, shell in (("muse-side/hook.sh", "bash"), ("muse-side/mac-ssh.sh", "sh")):
             with self.subTest(file=relative):
                 if shutil.which(shell) is None:
                     self.skipTest(f"no {shell} here")
@@ -320,43 +315,32 @@ class WorkerFileTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_wrapper_refuses_to_run_until_it_is_set(self):
-        done = subprocess.run(["sh", os.path.join(SKILL, "worker/mac-ssh.sh"), "watch"], capture_output=True, text=True)
+        done = subprocess.run(["sh", os.path.join(SKILL, "muse-side/mac-ssh.sh"), "watch"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn("set OWNER_USER and OWNER_ADDRESS", done.stderr)
         self.assertEqual(done.stdout, "")
 
     def test_the_relay_says_how_it_is_used(self):
-        done = subprocess.run([sys.executable, os.path.join(SKILL, "worker/proxy_connect.py")], capture_output=True, text=True,
+        done = subprocess.run([sys.executable, os.path.join(SKILL, "muse-side/proxy_connect.py")], capture_output=True, text=True,
                               env={"PATH": os.environ.get("PATH", "")})
         self.assertEqual(done.returncode, 2)
         self.assertIn("usage: proxy_connect.py", done.stderr)
 
     def test_the_setup_message_carries_all_helper_files_unchanged(self):
-        message = read("worker/setup-message.md")
-        for relative in ("worker/proxy_connect.py", "worker/mac-ssh.sh", "worker/gate"):
+        message = read("muse-side/setup-message.md")
+        for relative in ("muse-side/proxy_connect.py", "muse-side/mac-ssh.sh", "muse-side/gate"):
             with self.subTest(file=relative):
                 self.assertIn(read(relative).rstrip("\n"), message)
 
     def test_the_setup_message_leaves_the_owners_values_to_fill_in(self):
-        message = read("worker/setup-message.md")
-        wrapper = read("worker/mac-ssh.sh")
-        placeholders = re.findall(r'^(OWNER_[A-Z]+)="(REPLACE[A-Z-]*)"$', wrapper, re.M)
+        message = read("muse-side/setup-message.md")
+        placeholders = re.findall(r'^(OWNER_[A-Z]+)="(REPLACE[A-Z-]*)"$', read("muse-side/mac-ssh.sh"), re.M)
         self.assertEqual([name for name, _ in placeholders], ["OWNER_USER", "OWNER_ADDRESS"])
-        self.assertIn("<worker>", message)
+        self.assertIn("<account>", message)
         self.assertIn("`REPLACE...`", message)
-        self.assertEqual(message.count("# Join the pool"), 1)
-        for step in ("Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7"):
-            self.assertIn(f"## {step}", message)
-
-    def test_the_hook_has_no_worker_name_placeholder(self):
-        self.assertNotIn("REPLACE-WITH-THE-WORKER-NAME", read("worker/hook.sh"))
-
-    def test_the_example_settings_show_enabled_and_disabled_workers(self):
-        with open(os.path.join(SKILL, "workers.example.json"), encoding="utf-8") as stream:
-            workers = config.workers_from(json.load(stream))
-        self.assertGreaterEqual(len(workers), 2)
-        self.assertTrue(any(worker.enabled for worker in workers))
-        self.assertFalse(all(worker.enabled for worker in workers), "the example shows `enabled: false`")
+        self.assertNotIn("<worker>", message)
+        for number in range(1, 8):
+            self.assertIn(f"## Step {number}: ", message)
 
 
 if __name__ == "__main__":

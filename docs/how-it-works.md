@@ -1,104 +1,97 @@
-# How muse-pool works
+# How it works
 
-Muse is Meta's agent app. Each Muse account runs an agent on its own cloud computer, with access to Meta's voice and video models. `muse-pool` lets your coding agents hand self-contained tasks to one or more Muse accounts (**workers**) as files, and receive output files back.
+`muse-acp serve <account>` is an agent for clients of the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). Your client starts it, and talks to it over stdin and stdout. It has no model of its own: it hands each message to Muse, and gives you what Muse sends back.
 
-`muse-task submit` assigns each task to the next eligible worker in round-robin order. Each worker checks a queue folder on your computer once a minute over Tailscale SSH, through a restricted key that runs only `bin/muse-gate`. See [docs/workers.md](workers.md).
-
-## What it is for
-
-- **Work only Muse can do:** voice, video, and other outputs of Muse's own models.
-- **Work you can specify in full** and verify by its output files, such as "a 30 second MP3 of this script".
-- **Work that can wait a minute or more:** a worker checks once a minute.
-
-It is not for work that needs your accounts, private files, or live back-and-forth. A worker sees only its task and input files.
-
-## The parts
-
-| Part | Runs on | What it does |
-|---|---|---|
-| `bin/muse-task` | Your computer | The CLI: `workers`, `submit`, `status`, `wait`, `fetch`, `cancel`, `init` |
-| `bin/muse-gate` | Your computer | The SSH gate: six verbs confined to one worker's queue folder |
-| `muse_pool/` | Your computer | Shared Python 3.9+ library: `config.py` (settings and limits), `paths.py` (safe file operations), `gate.py` (the six verbs), `runs.py` (run scheduling, back-off, limits, and settling), `pool.py` (worker selection, submit, wait, fetch, cancel, init), `allowance.py` (allowance text parser), `keys.py` (Ed25519 key parsing), `task.py` (CLI) |
-| `workers.example.json` | | Example settings file |
-| `worker/setup-message.md` | The worker | First setup message for a new worker |
-| `worker/charter.md` | The worker | The fixed limits and wake prompt for a worker |
-| `worker/how-to-work.md` | Your computer -> worker | The step-by-step task guide printed by `muse-gate claim` on every run |
-| `worker/hook.sh` | The worker | The 1-minute hook script: sends what `subscription-status status` prints to `gate watch`, and passes its one-line answer (`wake: ...` or `silent: ...`) to Muse |
-| `worker/gate` | The worker | Small wrapper around `mac-ssh.sh` that quotes arguments cleanly |
-| `worker/mac-ssh.sh`, `worker/proxy_connect.py` | The worker | SSH wrapper and Tailscale proxy relay, carried inside `worker/setup-message.md` |
-| `tests/` | | Unit tests |
-
-## How a task travels
+## From a message to its reply
 
 ```
-your computer                                     the worker (a Muse cloud computer)
-muse-task submit  -> ~/muse-pool/<worker>/inbox/<id>/
-                                                  hook (every 60s): subscription-status status | gate watch
-                                                  agent (when woken): claim <id> <n>, get, touch, put, finish
-muse-task wait / fetch  <- done/<id>/ (or failed/)
+your client          your computer                              Muse's computer
+message    ──▶  muse-acp serve muse-1
+                  ~/muse-acp/muse-1/inbox/<task>/
+                                         ◀── the hook, each minute: gate watch
+                                         ──▶ wake
+                                         ◀── the agent: gate claim, get
+                  …/claimed/<task>/      ◀── gate put, for each file; gate finish
+reply      ◀──    …/done/<task>/
 ```
 
-A worker's folder (`~/muse-pool/<worker>/` unless `root` says another) holds:
+1. **A message becomes a task.** `muse-acp` takes the message out of what the client sends, and copies the files that it links or attaches. A task is a folder: `task.md` and `in/`.
+2. **Muse is woken.** Muse's hook asks `bin/muse-gate` for work once a minute, over SSH. When a task waits, the answer wakes Muse's agent.
+3. **Muse does the task** on its own computer, and sends each file as soon as it is ready. Meanwhile your client shows one tool call, which says how the task stands: waiting, at work, and the files so far.
+4. **The report is the reply.** The links in it lead to the files on your computer. Files that the report does not show are added below it.
 
-```
-inbox/<id>/        a waiting task: task.md and in/ with input files
-claimed/<id>/      a claimed task: task.md, in/, runs (wake/start log), out/ (files sent so far), cancel (optional marker), .tmp/ (in-flight put)
-done/<id>/         a task that ended done, blocked, or cancelled: task.md, in/, out/, result.md, status
-failed/<id>/       a task that ended failed, expired, or invalid: the same files
-tmp/               tasks being staged before atomic rename into inbox/
-.alive             the heartbeat: UTC timestamp of the last watch, and "ok" or "stopped"
-status.json        the allowance report parsed from the last watch's stdin
-.watch.lock        file lock ensuring only one watch runs at a time
-.lock              file lock that muse-gate and muse-task hold while they check how a task stands and change it
-STOP               optional file you create to stop the worker: watch then answers "silent: the owner stopped this worker"
-```
+Cancel the message, and a task that waits ends at once. Muse notices a cancel at its next call.
 
-A task folder moves between `tmp/`, `inbox/`, `claimed/`, `done/`, and `failed/` by atomic `rename`. `task.md` starts with YAML front matter followed by your instructions:
+## Conversations
 
-```
----
-id: task-20260115-060000-1a2b3c
-created_by: muse-task
-created_at: 2026-01-15T06:00:00Z
-deadline: 2026-01-15T07:00:00Z
-title: "Narrate the intro"
----
+Muse starts each task with an empty memory. So your next message in a conversation goes to it with the earlier ones, their reports and their files. What the client shows is kept in `~/muse-acp/<account>/threads/`.
 
-<your instructions>
-```
+When you close the client, Muse goes on. The conversation gets the report with your next message, or when the client asks for it. T3 Code asks by itself when it starts again.
+
+A message that Muse did not get stays in the conversation too. So "try again" is enough when its allowance was used up.
 
 ## Runs
 
-`muse_pool/runs.py` decides on your computer which task runs next, when a run is over, and when a task ends. The worker's hook does no scheduling.
+Muse stops an agent 10 minutes after it starts, without a warning. So a task can take several runs. `muse_acp/runs.py` decides on your computer when Muse is woken, and Muse's hook only asks.
 
-- **One task at a time, oldest first:** `watch` picks the oldest task in `inbox/` (by `task.md` modification time, then id), moves it to `claimed/`, appends `<time> woken` to `claimed/<id>/runs`, and prints `wake: ` with the command for the agent, `~/workspace/muse-pool/gate claim <id> <number>`.
-- **Wake numbers:** `<number>` is the wake's count. `claim` appends `<time> started <number>` to `runs` and returns the guide, file lists, and task. Muse can take minutes to start an agent, so a second one may have been woken by then. The first of them to `claim` gets the task, and any other is refused. The same agent may repeat its `claim` without adding another run.
-- **10-minute runs and continuation:** Muse stops an agent run 10 minutes (`600` seconds) after it starts without warning. So a started run counts as over 660 seconds after its claim, even when a background script that the run left behind still calls `gate`. If the task has not ended, the next `watch` wakes a new run so the agent can resume from its own `notes.md` and the files already in `out/`.
-- **Unanswered wakes back off:** If no agent claims within 5 minutes (`300` seconds) of a wake, `watch` sends a new wake with the next number. Each further unanswered wake waits twice as long (5 minutes, 10 minutes, 20 minutes, and so on).
-- **A question that nobody waits for changes nothing:** `watch` answers `silent` when more than 90 seconds have passed since it was asked, because the hook may have gone by then. That happens when a connection hung, or when your computer slept in the middle of a check. It writes no heartbeat and wakes nobody.
-- **Run limit and deadlines:** After 6 runs have ended without finishing, or when a task's deadline passes once no agent is working on it, `runs.settle` ends the task automatically (`failed` in `failed/`, or `expired` in `failed/` if the deadline passed while still in `inbox/`). Any files already sent via `put` stay in `out/`, and `result.md` lists them.
-- **Two programs, one lock:** `muse-gate` and `muse-task` can both be at work on a queue. Each holds the queue's `.lock` for the moment in which it checks how a task stands and changes it, so a late claim cannot meet a new wake, and a cancel cannot meet a claim. No lock is held while a file or a result is still coming.
-- **Automatic settling:** Both `muse-gate watch` and `muse-task` (`status`, `wait`, `fetch`) run `runs.settle`, so `wait` returns on its own even if a worker's hook stops.
+- **One task at a time,** the oldest first.
+- **A run is over** when Muse has ended the task, or 660 seconds after it began. A task that has not ended then gets a new run. It goes on from the notes that the last one wrote, and from the files that came.
+- **Six runs** at most, and 24 hours. After that the task ends as failed. Its files stay, and are in the reply.
+- **A wake that nobody answers** is repeated after 5 minutes, then after 10 and after 20. When the fourth one in a row has no answer either, the task ends as failed, 75 minutes after the first, and the next task gets its turn.
+- **No task is done twice.** Each wake has a number, and only the first run to claim the task gets it.
 
-## Choosing a worker
+## When Muse can't take a task
 
-`muse-task submit` without `--worker` picks the next eligible worker after the last one picked (stored under a lock in `~/.local/state/muse-task/state.json`). A worker is eligible when:
+Your client gets an error, so that you or another agent can choose another one. It comes at once when the allowance is used up (95% of the week), when Muse did not start after two wakes, or when you stopped the account. When Muse has been quiet for over 5 minutes, `muse-acp` waits 150 seconds for it first, because your computer may just have woken up.
 
-- It is `enabled` and its queue folders exist.
-- Its heartbeat in `.alive` is less than 5 minutes (`300` seconds) old and says `ok`, no `STOP` file exists, and it has fewer than two unanswered wakes (`ignored_wakes < 2`).
-- Its allowance is not known to be at or over 95% of its weekly limit.
+A task that waits in the queue is taken back, with the same error, when such a trouble lasts for 15 minutes.
 
-When at least one usable worker has a fresh allowance report under 95% (less than 10 minutes old), only workers with a good report are eligible. When no usable worker has a good report, workers with no report (including one whose `status.json` is old, unreadable, or failed) are eligible so an allowance check error never stalls the pool. `--worker NAME` bypasses round-robin order and allowance filtering (printing any allowance warning to stderr), but the worker must still be usable. If no worker can take the task, `submit` exits 75 with the reason for each worker.
+For a used-up allowance the error has ACP's code `-32003`, and `resetsAt` with the time of the reset. The time is in the message too.
 
-## Allowance tracking
-
-`worker/hook.sh` pipes `subscription-status status` straight into `gate watch`. `muse-gate` parses the raw text (`muse_pool/allowance.py`, `parse_text`, up to 4 KiB) and writes `status.json` in the worker's queue folder. Here is a made-up sample of what the command prints:
+The allowance comes from Muse's hook: it sends what `subscription-status status` prints on Muse's computer, such as this made-up sample:
 
 ```
 The user does not have a subscription.
 Usage: 25% of free weekly limit.
 Weekly limit resets Jan 18 at 10:00 AM +00
-Additional tokens: 0% used (10B tokens left)
 ```
 
-The parser reads the usage, reset, and additional-tokens lines (skipping unrecognized lines, including lines in other languages, up to 12 non-empty lines). It picks the year that places the reset soonest after `checked_at`. If the reset line names a time zone other than `UTC` or `GMT` (such as `CST`), `weekly_resets_at` is stored as `null` while keeping the usage percentage. A report under 10 minutes old with `ok: true` and `weekly_used_percent < 95` is good; `>= 95` marks the worker ineligible; an old, unreadable, or missing report counts as no report.
+When the text can't be read, the account counts as able to take a task.
+
+## An account's folder
+
+```
+~/muse-acp/muse-1/
+  inbox/<task>/      a task that waits: task.md, in/
+  claimed/<task>/    the task that Muse has: also out/, and runs, with the time of each wake and start
+  done/<task>/       a task that ended as done, blocked or cancelled: also result.md and status
+  failed/<task>/     a task that ended as failed, expired or invalid
+  threads/           which conversation asked for which task
+  tmp/               tasks that are being written
+  gate.log           one line for each call of the gate
+  .alive             when Muse last asked for work
+  status.json        the allowance
+  STOP               make this file to stop the account
+```
+
+A task moves from folder to folder by a rename, so nobody ever sees half a task. `muse-acp` and `muse-gate` hold a lock (`.lock`) for the moment in which one of them looks at a task and changes it.
+
+## The code
+
+Python 3.9, with nothing but its standard library.
+
+| File | Holds |
+|---|---|
+| `bin/muse-acp` | `serve`, `setup` and `status` (`muse_acp/cli.py`) |
+| `bin/muse-gate` | What Muse's key starts ([the gate](gate.md)) |
+| `muse_acp/agent.py` | The ACP agent |
+| `muse_acp/prompt.py` | From the client's prompt to Muse's text and files, and which files may go |
+| `muse_acp/links.py` | Reads and writes links to files |
+| `muse_acp/conversation.py` | What a conversation asked, and what goes along with the next message |
+| `muse_acp/tasks.py` | How an account stands; submits and cancels tasks, and reads what came of them |
+| `muse_acp/report.py` | The reply |
+| `muse_acp/gate.py`, `muse_acp/runs.py` | The six verbs, and the runs of a task |
+| `muse_acp/allowance.py` | Reads the allowance |
+| `muse_acp/keys.py`, `muse_acp/paths.py`, `muse_acp/config.py` | Muse's public key; safe file operations; names and limits |
+| `muse-side/` | What runs on Muse's computer: [the list](gate.md#what-runs-on-muses-computer) |
+| `tests/` | The tests |

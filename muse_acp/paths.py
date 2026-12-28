@@ -1,8 +1,7 @@
-"""The path rules and the safe file operations that `muse-gate` and `muse-task` share.
+"""The path rules and the safe file operations that `muse-gate` and `muse-acp` share.
 
-One set of rules, so that a file the producer puts in a task can always be fetched by the worker, and a file the worker
-puts back can always be fetched by the producer. Nothing here follows a symlink: a path is checked part by part with
-`lstat`, and a file is opened with `O_NOFOLLOW`.
+One set of rules, so that Muse can fetch every file that goes into a task, and every file that Muse sends back can be read
+here. Nothing here follows a symlink: a path is checked part by part with `lstat`, and a file is opened with `O_NOFOLLOW`.
 
 Python 3.9 standard library only.
 """
@@ -225,7 +224,7 @@ def make_private_folders(path):
                 raise
 
 
-# The queue's layout, which both programs read the same way.
+# The layout of an account's folder, which both programs read the same way.
 
 def last_touch(task):
     """When a claimed task was last touched: the time of its task.md, or of its folder when it has none."""

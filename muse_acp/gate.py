@@ -1,14 +1,13 @@
-"""muse-gate: the only thing on the owner's computer that a worker uses.
+"""muse-gate: the only thing on the owner's computer that Muse uses.
 
-A worker's SSH key starts it, as one line in `~/.ssh/authorized_keys` that `muse-task init` prints:
+Muse's SSH key starts it, as one line in `~/.ssh/authorized_keys` that `muse-acp setup` prints:
 
     restrict,command="<path of bin/muse-gate> muse-2" ssh-ed25519 AAAA... muse-2-2026-01-15
 
-So sshd starts the gate with the worker's name and nothing else: no shell, no pty, no port forwarding. The gate reads
-the command the worker sent from $SSH_ORIGINAL_COMMAND, splits it the way a shell splits words (but runs no shell, and
-expands nothing), and runs one verb, or refuses. A worker that has a key with a shell already can start the gate with the
-verb's words after its name: `muse-gate muse-1 claim <id>`. Every verb stays inside the worker's own folder and sees only
-tasks:
+So sshd starts the gate with the account's name and nothing else: no shell, no pty, no port forwarding. The gate reads
+the command that Muse sent from $SSH_ORIGINAL_COMMAND, splits it the way a shell splits words (but runs no shell, and
+expands nothing), and runs one verb, or refuses. A key that opens a shell can start the gate with the verb's words after
+the account's name: `muse-gate muse-1 claim <id>`. Every verb stays inside the account's own folder and sees only tasks:
 
     watch                 the hook's question: is there work? Reads the allowance text from stdin and writes the
                           heartbeat, then waits up to 50 s for a task. Prints `wake: ` or `silent: ` and a text
@@ -17,18 +16,18 @@ tasks:
     get <id> in/<path>    stream an input file
     put <id> out/<path> <bytes>
                           read stdin into an output file: 1 GiB a file, 2 GiB and 1000 files a task
-    touch <id>            say that the agent still works on the task; learn whether it was cancelled
+    touch <id>            say that the run still works on the task; learn whether it was cancelled
     finish <id> <status> <bytes>
                           read the result from stdin; move the task to done/ or failed/
 
-`<bytes>` is the size of what the agent sends. A connection that breaks looks like the end of the file here, so without the
+`<bytes>` is the size of what Muse sends. A connection that breaks looks like the end of the file here, so without the
 size half a file would count as a whole one. A file has one name everywhere, the one that the task gives it: `in/...` or
 `out/...`.
 
-`runs.py` decides which task `watch` wakes the agent for. Exit 0: done. Exit 2, `refused: <reason>` on stderr: the request
+`runs.py` decides which task `watch` wakes Muse for. Exit 0: done. Exit 2, `refused: <reason>` on stderr: the request
 breaks a rule, or names nothing there is. Exit 1, `error: <reason>`: something failed on this computer, or not all of a
-file came: the same command may work the next time. Each call adds one line to ~/.local/state/muse-gate/<worker>.log: the
-time, the verb, the id, the path, the bytes and the exit code. Never a file's contents.
+file came: the same command may work the next time. Each call adds one line to the account's `gate.log`: the time, the
+verb, the id, the path, the bytes and the exit code. Never a file's contents.
 
 A refusal never names a folder of this computer, so that a stolen key learns nothing about it from the messages.
 
@@ -39,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shlex
 import stat
 import sys
@@ -50,7 +50,7 @@ from .paths import Refused, CHUNK, check_id, clean, mark_touched, real_folder, s
 
 REFUSED = 2
 ERROR = 1
-MAX_FILE = 1 << 30                 # a file a worker puts: 1 GiB
+MAX_FILE = 1 << 30                 # a file that Muse puts: 1 GiB
 MAX_TASK = 2 << 30                 # all the files of one task's out/: 2 GiB
 MAX_FILES = config.MAX_FILES       # the files of one task's out/: 1000
 MAX_RESULT = config.MAX_TEXT       # the result: 1 MiB
@@ -58,22 +58,36 @@ MAX_ALLOWANCE = 4 << 10            # what `subscription-status status` prints: 4
 MAX_COMMAND = 4096                 # bytes of $SSH_ORIGINAL_COMMAND
 WATCH_SECONDS = 50                 # a hook run is a minute, and its SSH connection takes a few seconds to open
 TOO_LATE = 90                      # the hook waits 120 s, connecting included: after this, nobody hears the answer
-LOG_MAX = 1 << 20                  # a log over 1 MiB becomes <worker>.log.1, and a new log starts
+SILENCE_MAX = 120                  # when nothing comes for so many seconds in the middle of a file, the connection hangs
+LOG_MAX = 1 << 20                  # a log over 1 MiB becomes gate.log.1, and a new log starts
 EMPTY_LOG = {"verb": "-", "id": "-", "relpath": "-", "bytes": "-", "note": ""}
-AGENT_STATUSES = ("done", "blocked", "failed", "cancelled")     # the others are the gate's: expired, invalid
-GATE = "~/workspace/muse-pool/gate"                             # the worker's own program that reaches this one
+MUSE_STATUSES = ("done", "blocked", "failed", "cancelled")     # the others are the gate's: expired, invalid
+GATE = "~/workspace/muse-pool/gate"                             # the program on Muse's computer that reaches this one
 
 
 class NotWhole(Exception):
-    """Not as many bytes came as the agent said it sends: the connection broke, or the file changed on the way."""
+    """Not as many bytes came as Muse said it sends: the connection broke, or the file changed on the way."""
+
+
+class Incoming:
+    """What Muse sends, as it comes. A connection can hang without an end, and its call would keep the room of a whole file."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def read(self, size):
+        """At most `size` bytes, and none at the end."""
+        if not select.select([self.handle], [], [], SILENCE_MAX)[0]:
+            raise NotWhole(f"nothing came for {SILENCE_MAX} seconds, so nothing was kept: send it again")
+        return os.read(self.handle, size)
 
 
 class Gate:
-    """One call: the worker it is for, the one folder it may touch, and the line it writes to the log."""
+    """One call: the account it is for, the one folder it may touch, and the line it writes to the log."""
 
-    def __init__(self, worker, stdin, stdout):
-        self.worker = worker
-        self.root = worker.root
+    def __init__(self, account, stdin, stdout):
+        self.account = account
+        self.root = account.root
         self.stdin = stdin
         self.stdout = stdout
         self.log = dict(EMPTY_LOG)
@@ -93,10 +107,10 @@ class Gate:
         try:
             return real_folder(self.root / name, "queue folder")
         except Refused:
-            raise Refused("the worker's queue is not set up: a folder is missing (the owner runs `muse-task init`)") from None
+            raise Refused("this account is not set up: a folder is missing (your owner runs `muse-acp setup`)") from None
 
     def claimed(self, task_id):
-        """The folder of a task the worker has."""
+        """The folder of a task that Muse has."""
         self.queue_folder("claimed")
         if not os.path.lexists(self.root / "claimed" / task_id):
             raise Refused("you do not have this task: it has ended, or was taken back. End your run")
@@ -105,18 +119,24 @@ class Gate:
     # --- what comes on stdin
 
     def size_given(self, word):
-        """The size of what the agent sends on stdin, in the agent's own words."""
+        """The size of what Muse sends on stdin, in Muse's own words."""
         if not re.fullmatch(r"[0-9]{1,15}", word.strip()):
             raise Refused("the last word is the size in bytes of what you send: \"$(wc -c < 'FILE')\"")
         return int(word)
 
+    def pieces(self, most):
+        """stdin, piece by piece, until it ends or `most` bytes have come."""
+        while most:
+            piece = self.stdin.read(min(CHUNK, most))
+            if not piece:
+                return
+            most -= len(piece)
+            yield piece
+
     def receive(self, size, keep):
         """Hand stdin to `keep`, piece by piece. NotWhole unless exactly `size` bytes come."""
         total = 0
-        while True:
-            chunk = self.stdin.read(min(CHUNK, size + 1 - total))
-            if not chunk:
-                break
+        for chunk in self.pieces(size + 1):
             total += len(chunk)
             if total > size:
                 raise NotWhole(f"more than {size} bytes came, so nothing was kept: send it again, with its size now")
@@ -141,7 +161,7 @@ class Gate:
         self.queue_folder("inbox")
         self.queue_folder("claimed")
         asked = time.time()                              # the wall clock: it runs on while this computer sleeps
-        report = self.stdin.read(MAX_ALLOWANCE + 1)      # before the lock: a connection that hangs here must not hold it
+        report = b"".join(self.pieces(MAX_ALLOWANCE + 1))          # before the lock: one that hangs here must not hold it
 
         def too_late():
             """The connection hung, or this computer slept: a wake would be lost, and a heartbeat would be a lie."""
@@ -159,7 +179,7 @@ class Gate:
             stopped = os.path.lexists(self.root / "STOP")
             paths.atomic_write(self.root / ".alive", f"{config.iso()} {'stopped' if stopped else 'ok'}\n".encode())
             if stopped:
-                return self.answer("silent", "the owner stopped this worker")
+                return self.answer("silent", "your owner stopped this account")
             ends = time.monotonic() + WATCH_SECONDS
             while not too_late():
                 with runs.locked(self.root):
@@ -179,18 +199,18 @@ class Gate:
         self.say(f"{word}: {text}")
 
     def keep_allowance(self, data):
-        """What the worker's own allowance command printed, as the report `muse-task` reads (`status.json`)."""
+        """What the allowance command on Muse's computer printed, as the report that `muse-acp` reads (`status.json`)."""
         checked = config.now_utc().replace(microsecond=0)
         text = data.decode("utf-8", "replace") if len(data) <= MAX_ALLOWANCE else "too long"
         reading = allowance.parse_text(text, checked)
         report = reading or {"weekly_used_percent": None, "weekly_resets_at": None, "extra_used_percent": None,
                              "checked_at": config.iso(checked)}
-        report.update(worker=self.worker.name, ok=reading is not None,
+        report.update(account=self.account.name, ok=reading is not None,
                       error=None if reading else "the allowance text could not be read" if text.strip() else "no allowance text came")
         paths.atomic_write(self.root / "status.json", (json.dumps(report, indent=1, sort_keys=True) + "\n").encode())
 
     def claim(self, args):
-        """Everything the agent needs for this run. The task's own text comes last: nothing after it can be taken for ours."""
+        """Everything that Muse needs for this run. The task's own text comes last: nothing after it can be taken for ours."""
         if len(args) != 2:
             raise Refused("claim takes a task id and a number: run the command that the wake gave you, as it is")
         task_id = self.one_id(args[:1], "claim")
@@ -282,7 +302,7 @@ class Gate:
         self.say(f"put={args[1]} bytes={size} sha256={digest.hexdigest()} cancel={self.cancelled(task)}")
 
     def still_wanted(self, task_id, temp):
-        """The task's folder, while the worker has the task and no later call sends the same file."""
+        """The task's folder, while Muse has the task and no later call sends the same file."""
         task = self.claimed(task_id)
         if not os.path.lexists(temp):
             raise Refused("a later call sends this file: leave it to that one")
@@ -376,8 +396,8 @@ class Gate:
         task_id = check_id(args[0])
         status = args[1]
         self.log["id"] = task_id
-        if status not in AGENT_STATUSES:
-            raise Refused(f"the status is one of {', '.join(AGENT_STATUSES)}, not {clean(status, 32)!r}")
+        if status not in MUSE_STATUSES:
+            raise Refused(f"the status is one of {', '.join(MUSE_STATUSES)}, not {clean(status, 32)!r}")
         size = self.size_given(args[2])
         if size > MAX_RESULT:
             raise Refused(f"the result is over {MAX_RESULT} bytes: put the long part in a file, with `put`")
@@ -419,8 +439,8 @@ def tag_of(relative):
 
 
 def guide():
-    """How to work, as the agent is told it with every task. It is read each time, so a change needs nothing on the worker's side."""
-    return (config.skill_dir() / "worker" / "how-to-work.md").read_text(encoding="utf-8")
+    """How to work, as Muse is told it with every task. It is read each time, so a change needs nothing on Muse's computer."""
+    return (config.repository() / "muse-side" / "how-to-work.md").read_text(encoding="utf-8")
 
 
 VERBS = {
@@ -434,7 +454,7 @@ VERBS = {
 
 
 def split_command(raw):
-    """The worker's command as words, split as a shell splits them. No shell ever runs them, and nothing is expanded."""
+    """Muse's command as words, split as a shell splits them. No shell ever runs them, and nothing is expanded."""
     if raw is None:
         raise Refused("no command was sent")
     if len(raw) > MAX_COMMAND:
@@ -460,12 +480,10 @@ def field(value):
     return text if re.fullmatch(r"[A-Za-z0-9_./:@=+,-]+", text) else json.dumps(text, ensure_ascii=False)
 
 
-def write_log(name, log, code):
+def write_log(account, log, code):
     """One line per call. A log that cannot be written changes nothing: the verb's answer stands."""
     try:
-        folder = config.gate_log_dir()
-        paths.make_private_folders(folder)
-        path = folder / f"{name if config.is_id(name) else 'unknown'}.log"
+        path = account.log
         try:
             if os.lstat(path).st_size >= LOG_MAX:
                 os.replace(path, str(path) + ".1")
@@ -486,24 +504,18 @@ def write_log(name, log, code):
 
 def run(name, raw_command, stdin, stdout, stderr, words=None):
     """One call, with $SSH_ORIGINAL_COMMAND's bytes, or with the words themselves. Returns the gate's exit code."""
-    log, code = dict(EMPTY_LOG), ERROR
+    account, log, code = config.find_account(name), dict(EMPTY_LOG), ERROR
+    if account is None:
+        stderr.write(f"refused: your owner's computer has no Muse account called {clean(name, 40)!r}\n")
+        return REFUSED
     try:
         try:
-            if not config.is_id(name):
-                raise Refused("the gate is started with one worker's name")
             words = words or split_command(raw_command)
             verb, args = words[0], words[1:]
             log["verb"] = clean(verb, 20)
             if verb not in VERBS:
                 raise Refused(f"unknown verb: {clean(verb, 20)}")
-            try:
-                worker = config.find_worker(name)
-            except config.SettingsError as error:
-                log["note"] = f"settings: {error}"
-                raise Refused("the pool's settings cannot be used (the owner reads the gate's log)") from None
-            if worker is None:
-                raise Refused(f"{clean(name, 40)} is not a worker of this pool")
-            gate = Gate(worker, stdin, stdout)
+            gate = Gate(account, stdin, stdout)
             gate.log = log
             VERBS[verb](gate, args)
             stdout.flush()
@@ -523,19 +535,19 @@ def run(name, raw_command, stdin, stdout, stderr, words=None):
             code = ERROR
             log["note"] = f"{error.__class__.__name__}: {error.strerror or error}"
             stderr.write(f"error: {error.strerror or error.__class__.__name__}\n")
-        except Exception as error:            # a bug: say so, and leave no traceback with paths for the worker
+        except Exception as error:            # a bug: say so, and leave no traceback with paths for Muse
             code = ERROR
             log["note"] = f"internal error: {error.__class__.__name__}"
             stderr.write("error: internal error\n")
     finally:
-        write_log(name, log, code)
+        write_log(account, log, code)
     return code
 
 
 def main(argv):
-    stdin, stdout, stderr = sys.stdin.buffer, sys.stdout.buffer, sys.stderr
+    stdin, stdout, stderr = Incoming(sys.stdin.fileno()), sys.stdout.buffer, sys.stderr
     if not argv:
-        stderr.write("refused: the gate is started with a worker's name\n")
+        stderr.write("refused: the gate is started with an account's name\n")
         return REFUSED
     try:
         return run(argv[0], os.environb.get(b"SSH_ORIGINAL_COMMAND"), stdin, stdout, stderr, words=argv[1:])

@@ -4,6 +4,7 @@
 """
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -94,6 +95,17 @@ class WordsTests(PromptCase):
 
         log = "Here is a log.\n\nUser message:\nhello [it](script.txt)"
         self.assertEqual(self.request(log).words, log, "somebody's own text with these words in it")
+
+    def test_a_long_text_of_any_kind_is_read_in_a_moment(self):
+        """A pattern that tries every way to read a long text would hang the agent, and a cancel would not get through."""
+        cases = {"names": ('[Attached a "', '" is saved at: /'), "texts": ('[Attached a "b" is saved at: /', " (text extracted to: "),
+                 "lines": ("", '[Attached a "b" is saved at: x\n'), "instructions": ("", "<t3_code_instructions>x</t3_code_instructions>"),
+                 "notes": ("<external_a>", "</external_a> "), "requests": ("<user_request>", "</user_request>")}
+        for label, (start, piece) in cases.items():
+            with self.subTest(label):
+                begun = time.monotonic()
+                self.request(start + piece * ((1 << 20) // len(piece)) + "end")
+                self.assertLess(time.monotonic() - begun, 5)
 
     def test_t3_asks_for_the_reply_to_an_earlier_prompt(self):
         again = "Continue where you left off. Your last turn was cut short, so a command may still be running."

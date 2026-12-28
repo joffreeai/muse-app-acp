@@ -1,39 +1,35 @@
 # Rules for changing this repository
 
-These rules apply to anyone, person or agent, who changes `muse-pool`.
+They apply to everyone, person or agent, who changes `muse-app-acp`.
 
 ## Pull requests and tests
 
-- Every change goes through a pull request, and CI must pass before merge.
-- Before every pull request, run the test suite twice from the repository root: once with Python 3.9 (on macOS, `/usr/bin/python3`) and once with a newer Python (such as 3.12 or 3.14):
+- Every change goes through a pull request, and CI must pass before the merge.
+- Before a pull request, run the tests twice from the repository's folder: with Python 3.9 (on a Mac, `/usr/bin/python3`) and with a newer one:
 
   ```bash
   python3 -m unittest discover -s tests -p "test_*.py" -v
   ```
 
-- No test reads or writes outside a temporary home folder or opens a network connection.
+- No test reads or writes outside a temporary home folder, or opens a network connection.
 
-## Code compatibility
+## Code
 
-- Standard library only, Python 3.9 compatible:
-  - no `match` statement;
-  - no `X | Y` union type annotations;
-  - no `hashlib.file_digest`;
-  - no backslash inside an f-string expression;
-  - match ids with `fullmatch`, never with `$` (`$` lets a trailing newline through).
-- `worker/hook.sh` is bash 3.2 compatible and needs no `jq`.
+- Python's standard library only, and Python 3.9: no `match` statement, no `X | Y` in annotations, no `hashlib.file_digest`, no backslash in the expression of an f-string.
+- Match ids with `fullmatch`, never with `$`, which lets a newline through.
+- `muse-side/hook.sh` runs on bash 3.2 and needs no `jq`.
+- A text from a client or from Muse can be long, and can be anything: no pattern may run over all of it in more than one pass.
 
-## Security boundary
+## The security boundary
 
-- `bin/muse-gate`, `muse_pool/gate.py`, `muse_pool/runs.py`, `muse_pool/paths.py`, and `muse_pool/keys.py` are the security and run-control boundary for workers:
-  - any change to `muse_pool/gate.py`, `muse_pool/runs.py`, `muse_pool/paths.py`, or `muse_pool/keys.py` comes with a test that fails without the change;
-  - `docs/security.md` stays true;
-  - a refusal never names a folder of the computer;
-  - the gate log never holds a file's contents.
+- `bin/muse-gate`, `muse_acp/gate.py`, `muse_acp/runs.py`, `muse_acp/paths.py` and `muse_acp/keys.py` decide what Muse can do on the computer. `allowed` in `muse_acp/prompt.py` decides which files go to Muse. A change to one of them comes with a test that fails without the change.
+- `docs/security.md` stays true.
+- A refusal of the gate never names a folder of the computer, and its log never holds a file's contents.
+- A change to `muse-side/charter.md`, `muse-side/hook.sh` or `muse-side/gate` reaches no account by itself: they are installed on Muse's computer. Say so in the pull request.
 
-## Documentation and hygiene
+## Texts
 
-- Keep the texts true. A new verb, command, exit code, or setting updates `SKILL.md`, the relevant file in `docs/`, and `worker/how-to-work.md` or `worker/charter.md` (where it applies) in the same pull request. `tests/test_docs.py` checks that each verb, command, option, setting, limit, and exit code is named.
-- Put nothing personal in any file: no home folder path, personal name, personal email address, tailnet address, host-key fingerprint, issue key, or thread id. The only email addresses allowed are `example.com` addresses. `tests/test_docs.py` scans every file. To have it also look for your own private words, put one regular expression a line in a file named `denylist.private.txt` in the `tests/` folder, which git ignores.
-- Use made-up values in samples and tests: no real output of a Muse account, no real task id, no real time zone or date of your own use.
-- Cite a section number of Muse's terms only after checking its text against Muse's current terms.
+- Keep them true. A new command, verb, status or limit goes into `SKILL.md` or the file in `docs/` in the same pull request. `tests/test_docs.py` checks the names and the numbers.
+- Nothing personal in any file: no home folder's path, name, email address, tailnet address, fingerprint, issue key or thread id. `tests/test_docs.py` looks for them in every file. For private words of your own, put one regular expression a line in `tests/denylist.private.txt`, which git ignores.
+- Samples and tests are made up: no real output of a Muse account, no real task id.
+- Give a section number of Muse's terms only after you read it in the current ones.

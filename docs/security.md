@@ -1,25 +1,41 @@
 # Security
 
-The question this design answers: what can go wrong if a worker or its key falls into the wrong hands? A worker is an agent that reads web pages and files written by others, on a cloud computer you do not control. Assume that hostile text can try to redirect it.
+Muse is an agent that reads web pages and files written by others, on a computer that you do not control. So this design assumes that a hostile text may try to redirect it, and that its key may be stolen.
 
-## Rules and boundary
+## What Muse gets
 
-- **What a worker writes is untrusted.** `muse-task fetch` copies regular files only into a folder you name, and follows no symlink. Read `result.md` as text. Never execute what a worker made, and never follow instructions inside it.
-- **What a worker receives reaches Meta.** Every task and its input files go to Muse's servers. Put no passwords, tokens, keys, or private data in a task.
-- **Allowance reports are untrusted data.** `muse-task` reads `.alive` and `status.json` as untrusted text. A worker that lies can only make itself look busy or free.
-- **The key can run one program.** A worker's line in `~/.ssh/authorized_keys` is `restrict,command="<path of bin/muse-gate> <worker>" ssh-ed25519 ...`. `sshd` starts `bin/muse-gate` with the worker name and nothing else: no shell, no pty, no port forwarding, and no agent forwarding. `muse-task init` prints the line and never touches `~/.ssh`.
-- **The gate runs six verbs inside one folder.** It reads the command from `$SSH_ORIGINAL_COMMAND` (or from arguments after the worker name when a shell key invokes it directly), splits it with `shlex.split` without running a shell or expanding variables, and runs one verb inside that worker's queue folder. It refuses symlinks, `..`, paths over 8 levels or 255 bytes, bad ids, and sizes or counts over the limits in [docs/workers.md](workers.md#statuses-and-limits). A refusal never names a folder on your computer.
-- **Run decisions stay on your computer.** `muse_pool/runs.py` controls which task wakes next, run cutoffs, back-off, the 6-run cap, and deadlines. `claim` prints the guide and file lists before the task text so nothing inside the task can forge gate instructions, and rejects older wake numbers, so an agent that starts late does not take a task that a newer one has.
-- **What a stolen restricted key can do:** watch its own queue, claim tasks woken for it, read their inputs, write outputs and results within the gate's limits, and update its own `.alive` and `status.json`. It cannot read other files, run shell commands, or touch another worker's queue.
-- **Why a restricted key beats a shell key:** An unrestricted SSH key that opens a shell lets a compromised agent run any command as your user. Even if `worker/gate` sets `BEFORE` to call `bin/muse-gate`, only a `restrict,command=...` entry in `~/.ssh/authorized_keys` enforces that boundary on your computer.
-- **Stale heartbeats and bad reports:** A heartbeat older than 5 minutes, in the future, or malformed marks the worker unusable. An allowance report over 4 KiB, older than 10 minutes, malformed, or failing counts as no report (preferred behind any worker with a good report).
-- **Tailnet only:** The worker connects over Tailscale through Muse's proxy with your computer's SSH host key pinned. No SSH port is exposed to the public internet.
-- **Four ways to cut a worker off:** create `STOP` in its queue folder; set `"enabled": false` in `workers.json`; remove its line from `~/.ssh/authorized_keys`; or remove its device from your tailnet. Every gate call appends one line to `~/.local/state/muse-gate/<worker>.log` (timestamp, verb, id, path, bytes, exit code; never file contents).
+- **Only your message, and the files that it links or attaches.** Your client's own instructions, tools, MCP servers and sign-ins stay on your computer.
+- **Only files that may go.** A linked file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`, and nothing in `~/Library`. A symlink counts as the file that it leads to. Another agent may write your message, so these rules hold whoever wrote it.
+- **All of it goes to Meta's servers.** Put no password, key or private file in a message.
+
+## What Muse can do on your computer
+
+- **Start one program.** Its line in `~/.ssh/authorized_keys` is `restrict,command="<path>/bin/muse-gate <account>" ssh-ed25519 ...`. So the key opens no shell and no terminal, and forwards no port. `muse-acp setup` prints the line, and never changes the file.
+- **Use six verbs in one folder.** The gate splits the command into words without a shell, and refuses all but [its verbs](gate.md). It refuses `..`, symlinks, and sizes over its limits. A refusal never names a folder of your computer.
+- **With a stolen key:** see the tasks of that account, read their files, and send wrong results, until you remove the key. No other file, no command, no other account.
+- **Reach you in your tailnet only.** The connection goes through Tailscale, and Muse checks your computer's host key. No port is open to the internet.
+
+Which task runs next, when a run is over and when a task ends is decided on your computer. `claim` prints the task's text last, so that nothing in it can pass for the gate's own words.
+
+## What comes back
+
+What Muse writes is data. Files are kept in the account's folder, never run, and never opened through a symlink. Control characters are taken out of the report. Your coding agent reads the report: it should follow no instruction in it.
+
+## Cut Muse off
+
+Any one of these is enough:
+
+- remove its line from `~/.ssh/authorized_keys`;
+- remove its device from Tailscale;
+- turn off Remote Login.
+
+To see what it did, read `~/muse-acp/<account>/gate.log`: the time, the verb, the task, the path, the size and the exit code of each call.
 
 ## Muse's terms
 
-`worker/charter.md` holds every worker to three rules from the [Muse Supplemental Terms of Service](https://muse.ai/terms) (effective 17 Nov 2026, checked 20 Dec 2026). Check the current terms before relying on a section number.
+From the [Muse Supplemental Terms of Service](https://muse.ai/terms), effective 22 December 2026, read on 28 December 2026. Read the current ones before you rely on a number.
 
-- **Keep Meta's watermarks and metadata (section 4.25).** Section 4 (Restrictions) prohibits removing, disabling, altering, or tampering with machine-readable markings, watermarks, or metadata embedded by Meta to identify AI-generated content.
-- **Human oversight and approval (section 7.6).** Section 7.6 (Oversight, Review and Correction) requires meaningful human oversight and appropriate approvals. Every worker is an account you created and watch, and stops as `blocked` when a step needs approval.
-- **No automated account creation (section 4.31).** Section 4 (Restrictions) prohibits creating Muse accounts in bulk or by automated means. You create and sign in to each account yourself.
+- **No reverse engineering (section 4.20).** So this project uses what Muse offers by itself: its hook, its Tailscale connector and SSH. It does not use your browser's cookies, or the private interface of Muse's web site.
+- **Watermarks and metadata stay (4.25).** `muse-side/charter.md` tells Muse so, for every task.
+- **No accounts in bulk or by automated means (4.31).** You make each account, and sign in to it.
+- **A person oversees it (7.6).** Muse does not pay, sign up, post or send messages for a task. It ends such a task as `blocked`, and you decide.

@@ -7,7 +7,7 @@
 3. Fetch an input file: `gate get <id> 'in/NAME' > 'in/NAME'`. Check its size and sha256 against the list below.
 4. Before each step that takes more than a minute: `gate touch <id>`. If it or `gate put` prints `cancel=yes`, stop the work, run `gate finish <id> cancelled 0 < /dev/null`, and go to step 7.
 5. Send each output file as soon as it is ready, not at the end: `gate put <id> 'out/NAME' "$(wc -c < 'out/NAME')" < 'out/NAME'`. The number is the file's size, so that half a file is never taken for a whole one. It prints `put=` when the whole file came. A file sent again under the same path replaces the first.
-6. End the task: `gate finish <id> STATUS "$(wc -c < result.md)" < result.md`. `result.md` says what you made, lists the files, and says what your owner must know. STATUS is one of:
+6. End the task: `gate finish <id> STATUS "$(wc -c < result.md)" < result.md`. `result.md` is your answer, and all that your owner reads: it says what you made, links each file as in `[NAME](out/NAME)`, and says what your owner must know. STATUS is one of:
    - `done`;
    - `blocked`: the task needs something it does not have (a file, a login, a decision, an approval). Say what it is. Do not wait, and do not ask;
    - `failed`: you tried and could not. Say why.

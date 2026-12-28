@@ -27,8 +27,8 @@ APP_CONTEXT_RE = re.compile(r"\s*<(external_[^\s<>]+)(?: updated_at=\"[^\"]*\")?
 CONTEXTS = ("Context handoff (", "The preceding assistant response in this thread")     # what was said while Muse was away
 AFTER_CONTEXT = "\n\nUser message:\n"
 RESTARTED = "Continue where you left off."        # what T3 Code says when it was closed while an agent was at work
-ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]+) \"(?P<name>[^\n]*?)\" is saved at: (?P<path>/[^\n]*?)"
-                         r"(?: \(text extracted to: [^\n]*\))?\]$", re.M)
+ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]{1,50}) \"(?P<name>[^\n]{0,500}?)\" is saved at: (?P<path>/[^\n]{0,1500}?)"
+                         r"(?: \(text extracted to: [^\n]{0,1500}\))?\]$", re.M)      # with limits: any text may stand here
 ATTACHMENTS_RE = re.compile(r"/(?:userdata|dev)/attachments/[^/]+")
 RESULTS_RE = re.compile(r"[^/]+/(?:done|failed)/[^/]+/(?:in|out)/.+")
 TMP = "/tmp"

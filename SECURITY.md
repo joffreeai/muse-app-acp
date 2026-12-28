@@ -1,9 +1,7 @@
 # Security policy
 
-## Reporting a vulnerability
+If you find a security problem in `muse-app-acp`, do not open a public issue.
 
-If you find a security issue in `muse-pool`, do not open a public GitHub issue.
+Report it with the button **Report a vulnerability** in this repository's **Security** tab: how to reproduce it, and what it lets somebody do. If the button is not there, open an issue that asks for a private contact, and put no details in it.
 
-Report it privately with the **Report a vulnerability** button in this repository's **Security** tab. Include how to reproduce the issue and what impact it has. If the button is not there, open an issue that asks for a private contact, and put no details in it.
-
-For the threat model and security design, see [docs/security.md](docs/security.md).
+What the design protects against is in [docs/security.md](docs/security.md).

@@ -201,9 +201,11 @@ def fits(files):
     return taken
 
 
-def submit(account, text, files=(), earlier=(), now=None):
+def submit(account, text, files=(), earlier=(), refused=None, now=None):
     """Hand a task to the account, and return its id. `files` are copied, and all of them must fit. `earlier` are files of
-    the account's own earlier tasks: they are linked, and only those that still fit."""
+    the account's own earlier tasks: they are linked, and only those that still fit.
+
+    `refused` says why Muse does not get the task. It is kept all the same: it goes to done/ at once, as a cancelled one."""
     now = (now or config.now_utc()).replace(microsecond=0)
     if not account.is_set_up():
         raise Refused(f"{account.name}: {look(account)['why']}")
@@ -230,7 +232,10 @@ def submit(account, text, files=(), earlier=(), now=None):
                 link_file(source, building / "in" / relative)
             except FileNotFoundError:
                 continue                               # its task moved on a moment ago
-        os.rename(building, account.root / "inbox" / task_id)
+        if refused:
+            runs.close(account.root, building, "cancelled", f"Muse did not get this task: {refused}.\n".encode("utf-8", "replace"))
+        else:
+            os.rename(building, account.root / "inbox" / task_id)
     except BaseException:
         shutil.rmtree(building, ignore_errors=True)
         raise

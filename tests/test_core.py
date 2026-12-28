@@ -1,4 +1,4 @@
-"""The shared rules' tests: paths, safe file operations, the settings file, and the worker's public key.
+"""The shared rules' tests: paths, safe file operations, the accounts, and Muse's public key.
 
     python3 -m unittest discover -s tests -v
 """
@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PEM_HEAD, PEM_TAIL, SKILL, PoolTestCase, config, fake_key, paths
-from muse_pool import keys
+from support import PEM_HEAD, PEM_TAIL, SKILL, AccountTestCase, config, fake_key, paths
+from muse_acp import keys
 
 
 class PathRuleTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class PathRuleTests(unittest.TestCase):
         self.assertEqual(paths.clean("x" * 500, 10), "x" * 9 + "…")
 
 
-class FileOperationTests(PoolTestCase):
+class FileOperationTests(AccountTestCase):
     def test_open_regular_never_follows_a_symlink_or_opens_a_special_file(self):
         real = self.file("real.txt", b"real")
         os.symlink(real, self.home / "link.txt")
@@ -173,81 +173,47 @@ class FileOperationTests(PoolTestCase):
         self.assertGreater(paths.last_touch(folder), old + 1000)
 
 
-class SettingsTests(PoolTestCase):
-    def load(self, *entries):
-        return self.settings(*entries)
+class AccountTests(AccountTestCase):
+    def test_an_account_is_a_folder_in_the_home_folder(self):
+        self.assertEqual(config.all_accounts(), [])
+        self.assertIsNone(config.find_account("muse-1"))
+        account = self.set_up("muse-1", "muse-3", "muse-2")
+        self.assertEqual(account.root, self.home / "muse-acp" / "muse-1")
+        self.assertTrue(account.is_set_up())
+        self.assertEqual(config.find_account("muse-1").root, account.root)
+        self.assertEqual([one.name for one in config.all_accounts()], ["muse-1", "muse-2", "muse-3"])
 
-    def test_a_worker_with_only_a_name_has_a_root_in_the_home_folder(self):
-        worker, = self.load("muse-2")
-        self.assertEqual((worker.name, worker.enabled), ("muse-2", True))
-        self.assertEqual(worker.root, self.home / "muse-pool" / "muse-2")
+    def test_other_things_in_the_accounts_folder_are_no_accounts(self):
+        root = self.set_up("muse-1").root
+        folder = root.parent
+        (folder / "notes.txt").write_text("x")
+        (folder / "empty-folder").mkdir()
+        (folder / "Not An Id").mkdir()
+        (folder / "muse-link").symlink_to(root)
+        self.assertEqual([one.name for one in config.all_accounts()], ["muse-1"])
+        for name in ("notes.txt", "Not An Id", "muse-link", "../muse-acp", "", None):
+            self.assertIsNone(config.find_account(name), repr(name))
 
-    def test_roots_may_start_with_a_tilde_or_be_absolute(self):
-        a, b = self.load({"name": "w-one", "root": "~/queues/one"}, {"name": "w-two", "root": str(self.home / "queues" / "two")})
-        self.assertEqual((a.root, b.root), (self.home / "queues" / "one", self.home / "queues" / "two"))
+    def test_the_accounts_folder_may_be_a_symlink_to_another_disk(self):
+        other = self.home / "other-disk"
+        other.mkdir()
+        (self.home / "muse-acp").symlink_to(other)
+        account = self.set_up("muse-1")
+        self.assertTrue(account.is_set_up())
+        self.assertTrue((other / "muse-1" / "inbox").is_dir())
+        self.assertEqual([one.name for one in config.all_accounts()], ["muse-1"])
 
-    def test_settings_that_are_refused(self):
-        cases = {
-            "an unknown key": ({"name": "muse-2", "color": "red"}, "not one of"),
-            "the removed files key": ({"name": "muse-2", "files": "~/f"}, "not one of"),
-            "the removed kind key": ({"name": "muse-2", "kind": "gate"}, "not one of"),
-            "the removed sender key": ({"name": "muse-2", "sender": "you@example.com"}, "not one of"),
-            "a bad name": ({"name": "Muse 2"}, "name matches"),
-            "a name with a newline": ({"name": "muse-2\n"}, "name matches"),
-            "no name": ({"enabled": True}, "name matches"),
-            "enabled as text": ({"name": "muse-2", "enabled": "yes"}, "enabled is true or false"),
-            "a note that is not text": ({"name": "muse-2", "note": 5}, "note is text"),
-            "a relative root": ({"name": "muse-2", "root": "queues/two"}, "absolute path"),
-            "a root that is not text": ({"name": "muse-2", "root": 5}, "is a path"),
-            "a worker that is not an object": (5, "a worker is an object"),
-        }
-        for label, (entry, message) in cases.items():
-            with self.subTest(label):
-                with self.assertRaisesRegex(config.SettingsError, message):
-                    self.load(entry)
+    def test_an_account_that_lacks_a_folder_is_not_set_up(self):
+        account = self.set_up("muse-1")
+        (account.root / "claimed").rmdir()
+        self.assertFalse(account.is_set_up())
+        (account.root / "claimed").symlink_to(account.root / "done")
+        self.assertFalse(account.is_set_up())
 
-    def test_a_pool_with_no_workers_or_the_wrong_shape_is_refused(self):
-        for data in ({"workers": []}, {"workers": "x"}, {}, [], "x"):
-            with self.subTest(data=data):
-                with self.assertRaises(config.SettingsError):
-                    config.workers_from(data)
-
-    def test_two_workers_may_not_share_a_name_or_a_folder(self):
-        with self.assertRaisesRegex(config.SettingsError, "listed twice"):
-            self.load("muse-2", "muse-2")
-        cases = [({"name": "a-one", "root": "~/q"}, {"name": "b-one", "root": "~/q"}),
-                 ({"name": "a-one", "root": "~/q"}, {"name": "b-one", "root": "~/q/inner"}),
-                 ({"name": "a-one", "root": "~/q/inner"}, {"name": "b-one", "root": "~/q"})]
-        for first, second in cases:
-            with self.subTest(first=first, second=second):
-                with self.assertRaisesRegex(config.SettingsError, "same or inside one another"):
-                    self.load(first, second)
-        self.load({"name": "a-one", "root": "~/q"}, {"name": "b-one", "root": "~/q2"})       # siblings are fine
-
-    def test_the_settings_file_is_read_from_the_environment_or_the_default_place(self):
-        self.assertEqual(config.settings_path(), self.home / ".config" / "muse-pool" / "workers.json")
-        other = self.home / "elsewhere.json"
-        other.write_text(json.dumps({"workers": [{"name": "muse-9"}]}))
-        with mock.patch.dict(os.environ, {"MUSE_POOL_CONFIG": str(other)}):
-            self.assertEqual(config.settings_path(), other)
-            self.assertEqual([worker.name for worker in config.load_settings()], ["muse-9"])
-        with mock.patch.dict(os.environ, {"MUSE_POOL_CONFIG": "~/tilde.json"}):
-            self.assertEqual(config.settings_path(), self.home / "tilde.json")
-
-    def test_a_missing_or_unreadable_file_says_so_without_quoting_it(self):
-        with self.assertRaises(config.SettingsError) as caught:
-            config.load_settings()
-        self.assertTrue(caught.exception.missing)
-        self.assertIn("muse-task init", str(caught.exception))
-        config.settings_path().parent.mkdir(parents=True)
-        config.settings_path().write_text('{"workers": [ "secret-text-in-the-file"')
-        with self.assertRaises(config.SettingsError) as caught:
-            config.load_settings()
-        self.assertFalse(caught.exception.missing)
-        self.assertNotIn("secret-text", str(caught.exception))
-
-    def test_read_raw_is_an_empty_pool_when_there_is_no_file(self):
-        self.assertEqual(config.read_raw(), {"workers": []})
+    def test_a_program_is_named_by_its_real_path(self):
+        for name in ("muse-acp", "muse-gate"):
+            self.assertEqual(config.program(name), Path(os.path.realpath(SKILL / "bin" / name)))
+            self.assertTrue(os.access(config.program(name), os.X_OK))
 
     def test_ids_are_matched_whole(self):
         self.assertTrue(config.is_id("muse-2"))
@@ -261,14 +227,6 @@ class SettingsTests(PoolTestCase):
                     "2026-01-15T05:11:02Z\n", "yesterday", "", None, 5):
             self.assertIsNone(config.parse_iso(bad), repr(bad))
 
-    def test_the_example_settings_load_and_hold_nothing_personal(self):
-        example = SKILL / "workers.example.json"
-        data = json.loads(example.read_text())
-        workers = config.workers_from(data)
-        self.assertGreaterEqual(len(workers), 2)
-        for worker in workers:
-            self.assertTrue(str(worker.root).startswith(str(self.home)), "folders in the example are under ~/")
-
 
 class KeyTests(unittest.TestCase):
     def test_a_good_key_gives_its_base64_a_comment_and_its_fingerprint(self):
@@ -278,7 +236,7 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(comment, "muse-2")
         self.assertRegex(fingerprint, r"^SHA256:[A-Za-z0-9+/]{43}$")
 
-    def test_the_comment_is_the_workers_own_or_a_made_up_one(self):
+    def test_the_comment_is_the_account_s_own_or_a_made_up_one(self):
         cases = {"muse-2": "muse-2", "muse-2-laptop": "muse-2-laptop", "muse-2@example.com": "muse-2@example.com",
                  "someone@elsewhere": "muse-2-2026-01-15", "muse-3": "muse-2-2026-01-15", "": "muse-2-2026-01-15",
                  "muse-2 two words": "muse-2-2026-01-15", "muse-2;rm": "muse-2-2026-01-15", 'muse-2"x': "muse-2-2026-01-15",
@@ -335,17 +293,13 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(comment, "muse-2")
 
     def test_the_authorized_keys_line(self):
-        line = keys.authorized_line("muse-2", "/opt/pool/bin/muse-gate", "AAAA", "muse-2-d")
-        self.assertEqual(line, 'restrict,command="/opt/pool/bin/muse-gate muse-2" ssh-ed25519 AAAA muse-2-d')
+        line = keys.authorized_line("muse-2", "/opt/muse/bin/muse-gate", "AAAA", "muse-2-d")
+        self.assertEqual(line, 'restrict,command="/opt/muse/bin/muse-gate muse-2" ssh-ed25519 AAAA muse-2-d')
         self.assertNotIn("\n", line)
 
-    def test_the_line_sets_the_settings_path_when_it_is_not_the_default_place(self):
-        line = keys.authorized_line("muse-2", "/opt/pool/bin/muse-gate", "AAAA", "c", config_path="/etc/pool.json")
-        self.assertEqual(line, 'restrict,command="env MUSE_POOL_CONFIG=/etc/pool.json /opt/pool/bin/muse-gate muse-2" ssh-ed25519 AAAA c')
-
     def test_a_path_with_a_space_is_quoted_for_the_shell_and_a_path_with_a_quote_is_refused(self):
-        line = keys.authorized_line("muse-2", "/opt/my pool/bin/muse-gate", "AAAA", "c")
-        self.assertIn("command=\"'/opt/my pool/bin/muse-gate' muse-2\"", line)
+        line = keys.authorized_line("muse-2", "/opt/my muse/bin/muse-gate", "AAAA", "c")
+        self.assertIn("command=\"'/opt/my muse/bin/muse-gate' muse-2\"", line)
         for bad in ('/opt/a"b/muse-gate', "/opt/a\\b/muse-gate", "/opt/a\nb/muse-gate", "/opt/it's/muse-gate"):
             with self.subTest(path=bad):
                 with self.assertRaises(paths.Refused):

@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from support import PoolTestCase, config, paths, runs
+from support import AccountTestCase, config, paths, runs
 
 BASE = datetime(2026, 1, 15, 6, 0, 0, tzinfo=timezone.utc)
 T0 = BASE.timestamp()
@@ -21,11 +21,11 @@ def iso_at(offset_seconds):
     return config.iso(at(offset_seconds))
 
 
-class RunsCase(PoolTestCase):
+class RunsCase(AccountTestCase):
     def setUp(self):
         super().setUp()
-        self.pool_of("muse-2")
-        self.root = self.worker("muse-2").root
+        self.set_up("muse-2")
+        self.root = self.account("muse-2").root
 
     def make_task(self, task_id="task-one", where="claimed", deadline=None, mtime=T0):
         header = f"---\nid: {task_id}\n"
@@ -98,7 +98,7 @@ class StateRuleTests(RunsCase):
                     self.assertEqual(runs.next_run(self.root, T0), (f"task-{len(entries)}", state.wakes + 1))
                 runs.end(self.root, "claimed", folder.name, "failed", "the test is over")
 
-        # A clock that went back by a few seconds changes nothing: the agent that has just started keeps the task.
+        # A clock that went back by a few seconds changes nothing: the run that has just started keeps the task.
         folder = self.make_task("task-near")
         self.write_runs(folder, [(0, "woken"), (0, "started")])
         self.assertTrue(runs.Runs(folder).working(T0 - 5))
@@ -131,7 +131,7 @@ class StateRuleTests(RunsCase):
         with mock.patch.object(config, "now_utc", return_value=at(899)):
             task_id, reason = runs.next_run(self.root, T0 + 899)
         self.assertIsNone(task_id)
-        self.assertEqual(reason, "no agent has answered the last 2 wakes: the next one waits")
+        self.assertEqual(reason, "the last 2 wakes were not answered: the next one waits")
         with mock.patch.object(config, "now_utc", return_value=at(900)):
             task_id, number = runs.next_run(self.root, T0 + 900)
         self.assertEqual((task_id, number), ("task-one", 3))
@@ -165,7 +165,7 @@ class OverAndSettleTests(RunsCase):
         runs.settle(self.root, T0 + 100)
         self.assertFalse(inbox_task.exists())
         self.assertEqual((self.root / "failed" / "task-inbox" / "status").read_text(), "expired\n")
-        self.assertIn("its deadline passed before the worker could start it",
+        self.assertIn("its deadline passed before Muse could start it",
                       (self.root / "failed" / "task-inbox" / "result.md").read_text())
 
         # Claimed task: stays while working even past deadline, fails once run is over.
@@ -191,7 +191,7 @@ class OverAndSettleTests(RunsCase):
         self.write_runs(folder, [(0, "woken"), (0, "started")])
         self.touch(folder, 0)
         (folder / "cancel").write_text("cancel requested\n")
-        # While working, cancel waits for the agent.
+        # While working, the cancel waits for the run.
         self.assertIsNone(runs.why_over(folder, T0 + 100))
         # Once the run is over, settle ends it as cancelled in done/.
         self.assertEqual(runs.why_over(folder, T0 + runs.RUN_OVER), ("cancelled", "it was cancelled"))
@@ -213,14 +213,8 @@ class OverAndSettleTests(RunsCase):
         moved = self.root / "failed" / "task-end"
         self.assertFalse(folder.exists())
         self.assertEqual((moved / "status").read_text(), "failed\n")
-        self.assertEqual((moved / "result.md").read_text(), "\n".join([
-            "muse-pool ended this task: its 6 runs were over before it was finished.",
-            "",
-            "Wakes: 2. Runs that started: 1. Files that came: 2.",
-            "- out/b.txt",
-            "- out/sub/a.txt",
-            "",
-        ]))
+        self.assertEqual((moved / "result.md").read_text(), "Muse did not finish this task: its 6 runs were over before it was "
+                                                            "finished. Muse was woken 2 times and started 1 runs.\n")
         self.assertEqual((moved / "out" / "b.txt").read_bytes(), b"bb")
         self.assertEqual(sorted(path.name for path in moved.iterdir()), ["in", "out", "result.md", "runs", "status", "task.md"])
 
@@ -230,7 +224,7 @@ class OverAndSettleTests(RunsCase):
         os.symlink(self.home, bad / "out" / "link")
         runs.end(self.root, "claimed", "task-sym", "cancelled", "it was cancelled")
         moved_sym = self.root / "done" / "task-sym"
-        self.assertIn("Files that came: 0.", (moved_sym / "result.md").read_text())
+        self.assertIn("it was cancelled", (moved_sym / "result.md").read_text())
 
 
 class NextRunAndStartTests(RunsCase):
@@ -271,11 +265,11 @@ class NextRunAndStartTests(RunsCase):
 
     def assertNotOpenTo(self, folder, *numbers):
         for number in numbers:
-            with self.subTest(number=number), self.assertRaisesRegex(paths.Refused, "another agent has this task: end your run"):
+            with self.subTest(number=number), self.assertRaisesRegex(paths.Refused, "another run has this task: end yours"):
                 runs.start(folder, number)
 
-    def test_the_first_agent_to_ask_gets_the_task(self):
-        """Muse took so long to start the agent of wake 1 that a second one was woken."""
+    def test_the_first_run_to_ask_gets_the_task(self):
+        """Muse took so long to start the run of wake 1 that a second one was woken."""
         for first, other in (("1", "2"), ("2", "1")):
             with self.subTest(first=first):
                 folder = self.make_task(f"task-{first}")
@@ -291,14 +285,14 @@ class NextRunAndStartTests(RunsCase):
                 self.assertNotOpenTo(folder, other)
                 self.assertEqual((folder / "runs").read_text(), record)
 
-    def test_an_agent_from_an_earlier_run_is_refused(self):
+    def test_a_run_from_an_earlier_wake_is_refused(self):
         folder = self.make_task()
         self.write_runs(folder, [(0, "woken"), (300, "woken"), (310, "started 1"), (1000, "woken")])
         self.assertNotOpenTo(folder, "1", "2")
         self.assertEqual(self.start_at(folder, 1010, "3"), (2, T0 + 1010 + runs.RUN_LIMIT - 60))
 
     def test_a_start_without_a_number_answers_the_last_wake(self):
-        """So wrote an earlier version of muse-pool."""
+        """So wrote an earlier version of this program."""
         folder = self.make_task()
         self.write_runs(folder, [(0, "woken"), (180, "woken"), (200, "started")])
         self.assertNotOpenTo(folder, "1", "")

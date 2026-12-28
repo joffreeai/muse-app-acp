@@ -12,6 +12,8 @@ for each thread. What it asks (https://agentclientprotocol.com, version 1), and 
 
 When this program ends, Muse goes on with the task. The conversation gets the report when it is resumed.
 
+When Muse can't take a task, because its allowance is used up, say, the client gets an error at once.
+
 The client's own tools and its MCP servers are not for Muse, which works on a computer of its own: they are ignored here.
 
 Python 3.9 standard library only. Tests: tests/test_agent.py.
@@ -31,8 +33,8 @@ PROTOCOL = 1
 UNREADABLE, WRONG_REQUEST, NO_METHOD, WRONG_PARAMS, FAILED = -32700, -32600, -32601, -32602, -32603     # JSON-RPC's codes
 NO_SESSION, USED_UP = -32002, -32003                                                                   # ACP's own
 LOOK_EVERY = 2                     # seconds between two looks at a task
-QUIET_MAX = 150                    # Muse asks for work every minute. After a pause, such as this computer's sleep, wait so long
-STUCK_MAX = 900                    # a task that no run works on, for a reason that does not go away, is taken back
+QUIET_MAX = 150                    # Muse asks for work every minute, but not while this computer sleeps: a new task waits so long
+STUCK_MAX = 900                    # a task that no run works on, for a reason that lasts so long, is taken back
 
 
 class Failure(Exception):
@@ -150,38 +152,30 @@ class Agent:
         self.write({"id": number, **outcome})
 
     def answer(self, session, request):
-        conversation, card = session.conversation, Card(self, session)
+        """What the client gets: first the report that it still misses, when there is one, and then what comes of its message.
+        A message that Muse does not get stays in the conversation too (`Conversation.send`)."""
+        conversation = session.conversation
         task = conversation.untold()
         if task is None and request.restarted:
             if not conversation.tasks:
                 raise Failure("there is no task here to go on with: say again what Muse should do")
             task = conversation.tasks[-1]              # it was told, but the client may have missed it
-        if task:
-            asked = conversation.asks_for(task, request)
+        if task and conversation.asks_for(task, request):
+            return self.follow(session, task)
+        if task and not request.refusal:
             try:
-                self.follow(session, task, card)
+                self.follow(session, task)
             except Failure:
-                if asked:
-                    raise
-            if asked:
-                return
-            card = Card(self, session)
-        self.wait_for_muse(session, card)
-        self.follow(session, conversation.send(request), card, request)
-
-    def wait_for_muse(self, session, card):
-        """Go on when the account can take a task. Else the client gets the reason now, and can ask another agent."""
-        ends = time.monotonic() + QUIET_MAX
+                pass                                   # it is the old task's: the message is about something new
+            except Cancelled:
+                conversation.send(request, "it was cancelled")
+                raise
         view = tasks.look(self.account)
-        while view["problem"] == "quiet" and time.monotonic() < ends:
-            card.show(f"Waiting for Muse: {view['why']}")
-            if session.turn.wait(LOOK_EVERY):
-                card.show("Cancelled", status="failed")
-                raise Cancelled
-            view = tasks.look(self.account)
-        if view["problem"]:
-            card.close("Muse can't take the task")
-            raise self.no_muse(view)
+        refusal = request.refusal or (self.no_muse(view) if view["problem"] not in (None, "quiet") else None)
+        if refusal:                                    # at once, so that the client can ask another agent
+            conversation.send(request, str(refusal))
+            raise refusal
+        self.follow(session, conversation.send(request), request)
 
     def no_muse(self, view, more=""):
         message = f"Muse account {self.account.name} can't take a task now: {view['why']}{more}"
@@ -189,24 +183,27 @@ class Agent:
             return Failure(message)
         return Failure(message, USED_UP, **({"resetsAt": view["resets_at"]} if view["resets_at"] else {}))
 
-    def follow(self, session, task, card, request=None):
-        """Show how a task goes until it ends, then what came of it."""
+    def follow(self, session, task, request=None):
+        """Show how a task goes until it ends, and then what came of it. `request` is there when the task is new."""
+        card = Card(self, session)
         sent = [f"Sent: {tasks.describe(request.files)}"] if request and request.files else []
         notes = request.notes if request else []
-        stuck = None                                   # since when no run works on it, for a reason that does not go away
+        since, patience = None, QUIET_MAX if request else STUCK_MAX      # how long Muse may be away, and no run works on it
         while True:
             state = tasks.task_state(self.account, task["id"])
             if state["state"] not in ("waiting", "claimed"):
                 break
             view = tasks.look(self.account)
-            trouble = view["problem"] and not state["working"]
-            stuck = (stuck or time.monotonic()) if trouble else None
-            if trouble and time.monotonic() - stuck > STUCK_MAX:
-                self.drop(session, task)
-                card.show("Muse can't take the task", status="failed")
-                raise self.no_muse(view, ". The task was taken back")
+            if view["problem"] and not state["working"]:
+                title, since = f"Waiting for Muse: {view['why']}", since or time.monotonic()
+                if time.monotonic() - since > patience:
+                    self.drop(session, task)
+                    card.show("Muse can't take the task", status="failed")
+                    raise self.no_muse(view, ". The task was taken back")
+            else:
+                title, since, patience = title_of(state), None, STUCK_MAX
             here = [f"So far: {tasks.describe(state['files'])}"] if state["files"] else []
-            card.show(f"Waiting for Muse: {view['why']}" if trouble else title_of(state), sent + here + notes)
+            card.show(title, sent + here + notes)
             if session.turn.wait(LOOK_EVERY):
                 self.drop(session, task)
                 card.show("Cancelled", status="failed")
@@ -247,11 +244,6 @@ class Card:
             first = {"sessionUpdate": "tool_call", "kind": "other"} if self.shown is None else {"sessionUpdate": "tool_call_update"}
             self.agent.update(self.session, {**first, "toolCallId": self.id, **fields})
             self.shown = fields
-
-    def close(self, title):
-        """End it, when it was shown at all."""
-        if self.shown:
-            self.show(title, status="failed")
 
 
 def title_of(state):

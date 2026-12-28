@@ -16,7 +16,7 @@ from . import config, tasks
 from .paths import atomic_write, make_private_folders, read_text
 
 RECORD_MAX = 64 << 20
-BEFORE_MAX = 200000                # characters: what a request takes along of the ones before it
+BEFORE_MAX = 200000                # bytes: what a request takes along of the ones before it
 
 
 def new_id():
@@ -25,7 +25,7 @@ def new_id():
 
 class Conversation:
     """One conversation of an ACP client. `folder` is the project it is about: relative links start there. `tasks` are its
-    requests, in order: the task's `id`, the `request` as Muse got it, the mark of the `words` that asked for it, and
+    requests, in order: the task's `id`, the `request` as Muse gets it, the mark of the `words` that asked for it, and
     whether the client was `told` what came of it."""
 
     def __init__(self, account, conversation_id, folder):
@@ -36,24 +36,27 @@ class Conversation:
         return self.account.threads / f"{self.id}.json"
 
     def load(self):
-        """Read the record. False when there is none."""
+        """Read the record. False when there is none that can be read."""
         text = read_text(self.path, RECORD_MAX) if config.is_id(self.id) else None
         try:
-            self.tasks = json.loads(text)["tasks"] if text else []
+            self.tasks = json.loads(text or "")["tasks"]
         except (ValueError, KeyError, TypeError):
             return False
-        return text is not None
+        return True
 
     def _save(self):
         make_private_folders(self.account.threads)
         record = {"folder": self.folder, "tasks": self.tasks}
         atomic_write(self.path, (json.dumps(record, indent=1) + "\n").encode())
 
-    def send(self, request):
-        """Hand a request to Muse, with what came before it. Returns the task's entry in the record."""
-        text, files = self.before()
-        task_id = tasks.submit(self.account, request.text + text, request.files, files)
-        self.tasks.append({"id": task_id, "request": request.text, "words": mark(request.words), "told": False})
+    def send(self, request, refused=None):
+        """Hand a request to Muse, with what came before it. Returns the task's entry in the record.
+
+        `refused` says why Muse does not get it: it was cancelled, say, or Muse can't take a task now. It stays in the
+        conversation all the same, for the next request may build on it ("try again", "and bigger")."""
+        text, files = ("", []) if refused else self.before()
+        task_id = tasks.submit(self.account, request.text + text, request.files, files, refused)
+        self.tasks.append({"id": task_id, "request": request.text, "words": mark(request.words), "told": bool(refused)})
         self._save()
         return self.tasks[-1]
 
@@ -83,8 +86,9 @@ class Conversation:
         if not parts:
             return "", []
         text = "\n".join(parts)
-        if len(text) > BEFORE_MAX:
-            text = text[:BEFORE_MAX] + "\n\n(The rest is left out: it is too long.)\n"
+        data = text.encode("utf-8", "replace")
+        if len(data) > BEFORE_MAX:
+            text = data[:BEFORE_MAX].decode("utf-8", "ignore") + "\n\n(The rest is left out: it is too long.)\n"
         return ("\n\n# What came before in this conversation\n\nThe text above is what your owner asks now. Each request goes to a "
                 "new run, which remembers nothing, so here are the earlier ones and what came of them, the newest first. Their "
                 "files are input files now: `in/NAME` and `out/NAME` of request 1 are `in/before/1/in/NAME` and "

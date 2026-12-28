@@ -24,28 +24,35 @@ from .paths import Refused, clean
 SECTION_RE = re.compile(r"\s*<(t3_code(?:_[a-z]+)*_instructions)>.*?</\1>\s*", re.S)
 ABOUT_T3_RE = re.compile(r"\s*<runtime_info>In case you're asked: you are running in T3 Code")
 APP_CONTEXT_RE = re.compile(r"\s*<(external_[^\s<>]+)(?: updated_at=\"[^\"]*\")?>.*</\1>\s*", re.S)
-AFTER_CONTEXT = "\n\nUser message:\n"             # before it: what was said in the thread while Muse was not its agent
+CONTEXTS = ("Context handoff (", "The preceding assistant response in this thread")     # what was said while Muse was away
+AFTER_CONTEXT = "\n\nUser message:\n"
 RESTARTED = "Continue where you left off."        # what T3 Code says when it was closed while an agent was at work
 ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]+) \"(?P<name>[^\n]*?)\" is saved at: (?P<path>/[^\n]*?)"
                          r"(?: \(text extracted to: [^\n]*\))?\]$", re.M)
 ATTACHMENTS_RE = re.compile(r"/(?:userdata|dev)/attachments/[^/]+")
 RESULTS_RE = re.compile(r"[^/]+/(?:done|failed)/[^/]+/(?:in|out)/.+")
+TMP = "/tmp"
 
 
 class Request:
     """What a prompt asks. `words` is what was written, `text` is what Muse gets, `files` go with it as [(path in in/,
-    source, size)], `notes` say what did not go, and `restarted` says that T3 Code asks for the reply to an earlier prompt."""
+    source, size)], and `notes` say what did not go. `restarted` says that T3 Code asks for the reply to an earlier prompt.
+    `refusal` is why the prompt can't go to Muse, or None: it links a file that may not go, say. No file goes then."""
 
     def __init__(self, blocks, folder):
         context, self.words = words_of(blocks)
         self.restarted = not context and self.words.startswith(RESTARTED)
-        self.files, self.notes = [], []
-        self._folder, self._names, self._given = folder, {"before"}, {}      # in/before/ is for the files of earlier requests
-        text = self._with_links(self._with_attachments(self.words))
-        self.text = context + AFTER_CONTEXT + text if context else text
-        if not self.text.strip():
+        if not self.words and not context:
             raise Refused("the message is empty")
-        alone = links.named_files(ATTACHED_RE.sub("", self.words))
+        self.files, self.notes, self.refusal = [], [], None
+        self._folder, self._names, self._given = folder, {"before"}, {}      # in/before/ is for the files of earlier requests
+        try:
+            text = self._with_links(self._with_attachments(self.words))
+        except Refused as error:
+            text, self.files, self.refusal = self.words, [], error
+        self.text = context + AFTER_CONTEXT + text if context else text
+        alone = [name for name in links.named_files(ATTACHED_RE.sub("", self.words))
+                 if os.path.realpath(os.path.expanduser(name)) not in self._given]
         if alone:
             example = links.target_for(os.path.abspath(os.path.expanduser(alone[0])))
             self.notes.append(f"Muse did not get {', '.join(alone[:5])}{' and more' if len(alone) > 5 else ''}: it can't see this "
@@ -60,9 +67,8 @@ class Request:
     def _with_links(self, text):
         parts, done = [], 0
         for link in links.find(text, self._folder):
-            if link.path:
-                parts += [text[done:link.start], links.target_for(self._add(link.path, os.path.basename(link.path)))]
-                done = link.end
+            parts += [text[done:link.start], links.target_for(self._add(link.path, os.path.basename(link.path)))]
+            done = link.end
         return "".join(parts) + text[done:]
 
     def _add(self, path, name):
@@ -113,7 +119,7 @@ def words_of(blocks):
             text, after_link = text + f"[{name}](<{block['uri']}>)", True
         else:
             raise Refused(f"this agent takes text and links to files, not {clean(kind)!r}")
-    context, _, words = text.rpartition(AFTER_CONTEXT)
+    context, _, words = text.rpartition(AFTER_CONTEXT) if text.startswith(CONTEXTS) else ("", "", text)
     return context.strip(), words.strip()
 
 
@@ -135,7 +141,7 @@ def allowed(path, folder):
     if ATTACHMENTS_RE.search(real) or (real.startswith(ours) and RESULTS_RE.fullmatch(real[len(ours):])):
         return real
     hidden = False
-    for root in map(os.path.realpath, (folder, tempfile.gettempdir(), "/tmp")):
+    for root in map(os.path.realpath, (folder, tempfile.gettempdir(), TMP)):
         if (home + os.sep).startswith(root.rstrip(os.sep) + os.sep) and root != home:
             continue                                   # a folder above the home folder is no project
         if (root + os.sep).startswith(real.rstrip(os.sep) + os.sep):

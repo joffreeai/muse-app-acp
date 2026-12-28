@@ -26,6 +26,7 @@ from .paths import Refused, atomic_write, task_folders
 RUN_LIMIT = 600                    # Muse stops a run this many seconds after it starts
 RUN_OVER = 660                     # so a run is over this long after its claim, even when a script it left behind still calls
 START_LIMIT = 300                  # a wake that is not answered in this time gets another one. Each next one waits twice as long
+MAX_WAKES = 4                      # a task that no run starts on after so many wakes in a row is given up: 75 minutes after the first
 MAX_RUNS = 6                       # a task that has not ended after its sixth run is given up
 CLOCK_SLACK = 300                  # a time this far ahead of now was written while the clock was wrong
 RECORD_MAX = 1 << 16
@@ -103,6 +104,8 @@ def why_over(task, now):
         return "cancelled", "it was cancelled"
     if runs.count >= MAX_RUNS:
         return "failed", f"its {MAX_RUNS} runs were over before it was finished"
+    if runs.unanswered >= MAX_WAKES and not runs.resting(now):
+        return "failed", f"no run started after its last {runs.unanswered} wakes"
     if past_deadline(task, now):
         return "failed", "its deadline passed before it was finished"
     return None

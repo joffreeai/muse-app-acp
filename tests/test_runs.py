@@ -88,7 +88,7 @@ class StateRuleTests(RunsCase):
     def test_a_time_from_a_clock_that_was_wrong_holds_nothing_up(self):
         """The clock was a year ahead when these lines were written, and has been set right since."""
         year = 365 * 86400
-        for entries in ([(year, "woken")], [(year, "woken"), (year, "started")], [(year, "woken")] * 5):
+        for entries in ([(year, "woken")], [(year, "woken"), (year, "started")], [(year, "woken")] * 3):
             with self.subTest(entries=len(entries)):
                 folder = self.make_task(f"task-{len(entries)}")
                 self.write_runs(folder, entries)
@@ -138,6 +138,28 @@ class StateRuleTests(RunsCase):
 
 
 class OverAndSettleTests(RunsCase):
+    def test_a_task_that_no_run_starts_on_is_given_up_so_that_the_next_one_gets_its_turn(self):
+        """Muse is told of the task, and does not come: each wake of a new task is a new try."""
+        folder = self.make_task("task-stuck")
+        self.make_task("task-next", where="inbox")
+        woken = [0, 300, 900, 2100]
+        self.assertEqual(len(woken), runs.MAX_WAKES)
+        for number, moment in enumerate(woken, 1):
+            with mock.patch.object(config, "now_utc", return_value=at(moment)):
+                self.assertEqual(runs.next_run(self.root, T0 + moment), ("task-stuck", number))
+        self.assertIsNone(runs.why_over(folder, T0 + 4499), "the last wake may still be answered")
+        with mock.patch.object(config, "now_utc", return_value=at(4500)):
+            self.assertEqual(runs.next_run(self.root, T0 + 4500), ("task-next", 1))
+        ended = self.root / "failed" / "task-stuck"
+        self.assertEqual(((ended / "status").read_text(), (ended / "result.md").read_text()),
+                         ("failed\n", "Muse did not finish this task: no run started after its last 4 wakes. Muse was woken 4 times "
+                                      "and started 0 runs.\n"))
+
+        # A run that starts in between makes the count begin again.
+        folder = self.make_task("task-slow")
+        self.write_runs(folder, [(0, "woken"), (300, "woken"), (900, "woken"), (910, "started 3"), (2000, "woken")])
+        self.assertIsNone(runs.why_over(folder, T0 + 9000))
+
     def test_the_run_limit(self):
         folder = self.make_task()
         # 5 runs over -> not over yet, gets a 6th wake.

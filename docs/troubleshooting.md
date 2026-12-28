@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with `muse-acp status`. It says how each account stands, and why it can't take a task.
+Start with `~/.claude/skills/muse-app-acp/bin/muse-acp status`. It says how each account stands, and why it can't take a task.
 
 ## In your client
 
@@ -13,16 +13,16 @@ Start with `muse-acp status`. It says how each account stands, and why it can't 
 | `can't take a task now: Muse did not start after 2 wakes` | The hook reaches your computer, but Muse's agent does not start | Open Muse. It may ask you for an approval, or show an error |
 | `can't take a task now: you stopped it` | There is a file `STOP` in the account's folder | Remove it |
 | `is outside this project` | The linked file is not in the project's folder | Copy it there or to a temporary folder, and link the copy |
-| `is hidden, or in a hidden folder` | Hidden files often hold secrets, so they never go | Copy the file under another name, if it holds none |
+| `is hidden, or in a hidden folder` | Hidden files often hold secrets, so they never go | If it holds none, copy it under a name that is not hidden, and link the copy |
 | `Note: Muse did not get ...` in a reply | The message named a file without a link | Link it, as in `[script.txt](script.txt)` |
 | `Muse did not do this task`, after a report that says `its 6 runs were over` | The task was too long | The files that came are in the reply. Ask for the rest in the next message |
-| T3 Code says that the command is not available | The path of `bin/muse-acp` in the provider's settings is wrong | Use the full path that `muse-acp setup muse-1` prints |
+| T3 Code says that the command is not available | The path of `bin/muse-acp` in the provider's settings is wrong | Use the path that `muse-acp setup muse-1` prints, from `/` on |
 
 ## On Muse's side
 
 | Muse says | Why | Do |
 |---|---|---|
-| `Permission denied (publickey)` | The key's line is not in `~/.ssh/authorized_keys`, or others may write to that folder | Add the line from `muse-acp setup`. Then `chmod 700 ~/.ssh` and `chmod 600 ~/.ssh/authorized_keys` |
+| `Permission denied (publickey)` | The key's line is not in `~/.ssh/authorized_keys`, or others may write to that folder | Step 5 of [Set up](setup.md) prints the line, adds it and sets the rights |
 | `Connection timed out during banner exchange` | Your computer sleeps, is not connected to Tailscale, or has Remote Login off | Wake it, and check both |
 | `Host key verification failed` | Your computer's host key is not the one that Muse knows | Stop. Compare the fingerprint yourself before Muse learns a new one |
 | `refused: your owner's computer has no Muse account called ...` | The name in the key's line has no folder | `muse-acp setup <account>` |

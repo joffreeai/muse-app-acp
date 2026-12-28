@@ -21,21 +21,22 @@ PATH_RE = re.compile(r"`(~?/[^`\n]+)`|\"(~?/[^\"\n]+)\"|'(~?/[^'\n]+)'|(?<![\w/.
 
 
 class Link:
-    """A link in a text: `start` and `end` of its target, between the brackets, the path that it names here, and whether it
-    is `embedded`, as in `![logo](logo.png)`."""
+    """A link in a text: `start` and `end` of its target, between the brackets, the path that it names here, or None, and
+    whether it is `embedded`, as in `![logo](logo.png)`."""
 
     def __init__(self, start, end, path, embedded):
         self.start, self.end, self.path, self.embedded = start, end, path, embedded
 
 
+def every(text, *folders):
+    """The links in a text. A relative one is looked up in each of the folders."""
+    return [Link(start, end, next(filter(None, (path_of(text[start:end], folder) for folder in folders)), None),
+                 text[label - 1:label] == "!") for label, start, end in links_in(text)]
+
+
 def find(text, *folders):
-    """The links in a text that name something on this computer. A relative one is looked up in each of the folders."""
-    found = []
-    for label, start, end in links_in(text):
-        path = next(filter(None, (path_of(text[start:end], folder) for folder in folders)), None)
-        if path:
-            found.append(Link(start, end, path, text[label - 1:label] == "!"))
-    return found
+    """The links in a text that name something on this computer."""
+    return [link for link in every(text, *folders) if link.path]
 
 
 def links_in(text):

@@ -150,6 +150,25 @@ class RecordTests(ConversationCase):
                 self.talk.path.write_text(broken)
                 self.assertFalse(self.talk.load())
 
+    def test_the_record_comes_before_the_task(self):
+        """When the program is killed between the two, no task is at work that no conversation asks about."""
+        submit = tasks.submit
+
+        def look_and_submit(account, *more):
+            self.assertEqual([task["id"] for task in json.loads(self.talk.path.read_text())["tasks"]], [more[-1]])
+            return submit(account, *more)
+
+        with mock.patch.object(tasks, "submit", look_and_submit):
+            task = self.send("Hello")
+        self.assertEqual(os.listdir(self.muse.root / "inbox"), [task["id"]])
+
+    def test_a_task_that_could_not_be_handed_over_is_not_in_the_record(self):
+        self.send("One.")
+        with mock.patch.object(tasks, "submit", side_effect=OSError("the disk is full")), self.assertRaises(OSError):
+            self.send("Two.")
+        self.assertTrue(self.talk.load())
+        self.assertEqual([task["request"] for task in self.talk.tasks], ["One."])
+
     def test_ids_are_new_and_fit_a_file_name(self):
         ids = {conversation.new_id() for _ in range(50)}
         self.assertEqual(len(ids), 50)

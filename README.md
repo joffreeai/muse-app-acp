@@ -5,7 +5,7 @@ Muse, Meta's agent app, as an agent in [T3 Code](https://t3.codes), or in any ot
 [![Tests](https://github.com/joffreeai/muse-app-acp/actions/workflows/test.yml/badge.svg)](https://github.com/joffreeai/muse-app-acp/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Choose Muse for a thread as you choose Claude or Codex, or let one of them hand Muse a part of its work. Muse works on its own cloud computer. Its report comes back as the reply, and the files that it made are on your computer.
+Choose Muse for a thread as you choose Claude or Codex, or let one of them hand Muse a part of its work. Muse works on its own cloud computer. Its report comes back as the reply, and the files that it made are on your computer, in `~/muse-acp/<account>/`.
 
 ```
 T3 Code, or another ACP client
@@ -26,8 +26,9 @@ This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the termi
 ## You need
 
 - A Muse account.
-- A Mac that stays on, with Remote Login (SSH) and [Tailscale](https://tailscale.com). Python 3.9 or newer: the one that comes with macOS's command line tools will do, and there is nothing else to install.
-- T3 Code or another ACP client. If you use Claude Code alone, [acpx](https://github.com/openclaw/acpx) can be the client.
+- A Mac that stays awake while Muse works, or a Linux computer (not tested yet), with SSH (on a Mac: Remote Login) and [Tailscale](https://tailscale.com), whose free plan is enough.
+- Python 3.9 or newer. The one of macOS's command line tools will do, and it needs no packages.
+- T3 Code or another ACP client. If you use Claude Code alone, [acpx](https://github.com/openclaw/acpx) is the client, and needs Node.js.
 
 ## Set up
 
@@ -35,7 +36,7 @@ Tell your coding agent:
 
 > Install https://github.com/joffreeai/muse-app-acp and set it up with me.
 
-It does what it can, and asks you for what only you can do: turn on Remote Login, approve Muse's device in Tailscale, add Muse's key, and send Muse two messages. All the steps are in [Set up](docs/setup.md).
+It does what it can, and asks you for what only you can do: turn on Remote Login, approve Muse's device in Tailscale, add Muse's key, and send Muse three messages. All the steps are in [Set up](docs/setup.md).
 
 ## Use
 
@@ -43,34 +44,34 @@ It does what it can, and asks you for what only you can do: turn on Remote Login
 
 > Ask Muse to narrate [script.txt](script.txt) in a calm voice, as an MP3.
 
-**In Claude Code,** without T3 Code, ask for the same, or run it yourself:
+**In Claude Code,** without T3 Code, ask for the same: the setup installed a skill for it. Or run it yourself:
 
 ```bash
 npx acpx --agent "$HOME/.claude/skills/muse-app-acp/bin/muse-acp serve muse-1" exec "Narrate [script.txt](script.txt) in a calm voice, as an MP3."
 ```
 
-- **Link each file that Muse needs,** or attach it. Muse can't see your computer, and a path without a link sends nothing.
+- **Link each file that Muse needs,** as in `[script.txt](script.txt)`, or attach it. Muse can't see your computer, and a path alone sends nothing.
 - **Go on in the same thread.** Muse gets your next message with the earlier ones, their reports and their files.
-- **Close the client when you like.** Muse goes on, and the thread gets the report when you are back.
+- **Close the client when you like,** as long as your computer stays awake. Muse goes on, and the thread gets the report when you are back.
 
 ## Limits
 
 - It is for jobs of minutes, not for quick chat. Muse looks for a task once a minute, and does one at a time.
-- Muse stops its agent after 10 minutes. A longer task goes on in the next run, from Muse's own notes: six runs at most.
+- Muse stops its agent after 10 minutes. A longer task goes on by itself in the next run: six runs at most, so about an hour.
 - 1 GiB of files to Muse and 2 GiB back, for each task.
-- When Muse has used 95% of its weekly allowance, or can't be reached, the client gets an error that says so. Then another agent can take the task.
+- When Muse has used 95% of its weekly allowance, or can't be reached, the client gets an error that says so, and you or another agent can take over.
 - macOS or Linux. Windows is not supported.
 
 ## What's tested
 
-- **Tested:** TESTED
+- **Tested:** T3 Code 0.1.17 on a Mac (macOS 27.2, Python 3.9) with one Muse account, in December 2026: tasks handed over by another agent, files both ways, the next message in a thread, a cancel, and T3 Code closed in the middle of a task. acpx 0.27.4 with a stand-in for Muse.
 - **Not tested:** several accounts at once, Linux as your computer (only the test suite runs there), and other ACP clients, such as Zed. It may work. Tell us in a [setup report](https://github.com/joffreeai/muse-app-acp/issues/new?template=setup-report.md).
 
 ## Security
 
-- **What you send goes to Meta's servers.** Only the message goes, and the files that it links or attaches. They must be in the project's folder, in a temporary folder, or attached. A hidden file, such as `.env` or a key in `.ssh`, never goes.
-- **Muse's key opens no shell.** It starts one program, `bin/muse-gate`, which works inside that account's folder and knows six commands. Each call is logged.
-- **Muse's own ways only.** Muse comes to your computer with its hook, its Tailscale connector and SSH. This project uses no cookies of your browser, and no private interface of Muse, which its terms would forbid.
+- **What you send goes to Meta's servers:** your message, the files that it links or attaches, and, when a thread is handed over to Muse, what was said in it before. The files must be in the project's folder, in a temporary folder, or attached. A hidden file, such as `.env` or a key in `.ssh`, never goes.
+- **Muse can't browse your computer, or run commands on it.** Its SSH key starts one program, `bin/muse-gate`, which works inside that account's folder and knows six commands. Each call is logged.
+- **Only what Muse offers by itself.** Muse comes to your computer with its hook, its Tailscale connector and SSH. This project uses no browser cookies and no private interface of Muse, which its terms would forbid.
 
 More in [Security](docs/security.md).
 

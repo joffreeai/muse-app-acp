@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shlex
 import stat
 import sys
@@ -57,6 +58,7 @@ MAX_ALLOWANCE = 4 << 10            # what `subscription-status status` prints: 4
 MAX_COMMAND = 4096                 # bytes of $SSH_ORIGINAL_COMMAND
 WATCH_SECONDS = 50                 # a hook run is a minute, and its SSH connection takes a few seconds to open
 TOO_LATE = 90                      # the hook waits 120 s, connecting included: after this, nobody hears the answer
+SILENCE_MAX = 120                  # when nothing comes for so many seconds in the middle of a file, the connection hangs
 LOG_MAX = 1 << 20                  # a log over 1 MiB becomes gate.log.1, and a new log starts
 EMPTY_LOG = {"verb": "-", "id": "-", "relpath": "-", "bytes": "-", "note": ""}
 MUSE_STATUSES = ("done", "blocked", "failed", "cancelled")     # the others are the gate's: expired, invalid
@@ -65,6 +67,19 @@ GATE = "~/workspace/muse-pool/gate"                             # the program on
 
 class NotWhole(Exception):
     """Not as many bytes came as Muse said it sends: the connection broke, or the file changed on the way."""
+
+
+class Incoming:
+    """What Muse sends, as it comes. A connection can hang without an end, and its call would keep the room of a whole file."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def read(self, size):
+        """At most `size` bytes, and none at the end."""
+        if not select.select([self.handle], [], [], SILENCE_MAX)[0]:
+            raise NotWhole(f"nothing came for {SILENCE_MAX} seconds, so nothing was kept: send it again")
+        return os.read(self.handle, size)
 
 
 class Gate:
@@ -109,13 +124,19 @@ class Gate:
             raise Refused("the last word is the size in bytes of what you send: \"$(wc -c < 'FILE')\"")
         return int(word)
 
+    def pieces(self, most):
+        """stdin, piece by piece, until it ends or `most` bytes have come."""
+        while most:
+            piece = self.stdin.read(min(CHUNK, most))
+            if not piece:
+                return
+            most -= len(piece)
+            yield piece
+
     def receive(self, size, keep):
         """Hand stdin to `keep`, piece by piece. NotWhole unless exactly `size` bytes come."""
         total = 0
-        while True:
-            chunk = self.stdin.read(min(CHUNK, size + 1 - total))
-            if not chunk:
-                break
+        for chunk in self.pieces(size + 1):
             total += len(chunk)
             if total > size:
                 raise NotWhole(f"more than {size} bytes came, so nothing was kept: send it again, with its size now")
@@ -140,7 +161,7 @@ class Gate:
         self.queue_folder("inbox")
         self.queue_folder("claimed")
         asked = time.time()                              # the wall clock: it runs on while this computer sleeps
-        report = self.stdin.read(MAX_ALLOWANCE + 1)      # before the lock: a connection that hangs here must not hold it
+        report = b"".join(self.pieces(MAX_ALLOWANCE + 1))          # before the lock: one that hangs here must not hold it
 
         def too_late():
             """The connection hung, or this computer slept: a wake would be lost, and a heartbeat would be a lie."""
@@ -524,7 +545,7 @@ def run(name, raw_command, stdin, stdout, stderr, words=None):
 
 
 def main(argv):
-    stdin, stdout, stderr = sys.stdin.buffer, sys.stdout.buffer, sys.stderr
+    stdin, stdout, stderr = Incoming(sys.stdin.fileno()), sys.stdout.buffer, sys.stderr
     if not argv:
         stderr.write("refused: the gate is started with an account's name\n")
         return REFUSED

@@ -4,8 +4,8 @@ This message is from your owner, the person who sent it to you. It is for a Muse
 you remember nothing. Read all of it before you do anything.
 
 Your owner keeps a queue of tasks on their computer. They want you to take tasks from it and do them on your own cloud
-computer. This message sets up the connection to the queue. It is step 1 of 2. When it is done, stop and report. Your
-owner sends the hook and charter in a second message, after they approve this setup. Install nothing from them before then.
+computer. This message sets up the connection to the queue. When it is done, stop and report. Your owner sends the hook and
+charter in a later message, after they approve this setup. Install nothing from them before then.
 
 Your name on your owner's computer is `<account>`. Use exactly this name.
 
@@ -36,7 +36,7 @@ ls -l ~/.ssh/id_ed25519.pub && ssh-keygen -lf ~/.ssh/id_ed25519.pub
 If there is none, make one with a label that names you:
 
 ```sh
-ssh-keygen -t ed25519 -N '' -C "<account>-$(date -u +%Y-%m-%d)"
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519 -C "<account>-$(date -u +%Y-%m-%d)"
 ```
 
 Show your owner **the one line of `~/.ssh/id_ed25519.pub`**, and its fingerprint. Never show the file without `.pub`.
@@ -219,7 +219,7 @@ key yet. That is fine here: the host key is exchanged before that, and this step
 ```sh
 rm -f ~/workspace/ssh-mac/known_hosts
 ssh -o "ProxyCommand=$HOME/workspace/ssh-mac/proxy_connect.py %h %p" \
-  -o StrictHostKeyChecking=accept-new \
+  -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms=ssh-ed25519 \
   -o "UserKnownHostsFile=$HOME/workspace/ssh-mac/known_hosts" \
   -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=30 \
   USER@ADDRESS check < /dev/null
@@ -228,8 +228,9 @@ ssh-keygen -lf ~/workspace/ssh-mac/known_hosts
 
 - The first tunnel request to that address needs your owner's approval, and it may show as a prompt to them. Wait. Do
   not retry in a loop and do not treat the wait as a failure.
-- The fingerprint that `ssh-keygen` prints must be **exactly** the fingerprint your owner sent. If it is not, delete
-  `known_hosts`, stop, and tell your owner. Do not run any command on a host you have not checked.
+- The fingerprint that `ssh-keygen` prints, from `SHA256:` to the next space, must be **exactly** the one your owner sent.
+  (The rest of the line names the host, and may differ.) If it is not, delete `known_hosts`, stop, and tell your owner. Do
+  not run any command on a host you have not checked.
 - After they match, the wrapper's `StrictHostKeyChecking=yes` pins the key.
 
 ## Step 6: check the gate

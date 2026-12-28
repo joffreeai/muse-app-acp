@@ -565,6 +565,19 @@ class PutTests(GateCase):
         self.assertEqual(self.gate("put task-one out/f.txt 2000", Dropping()).code, 1)
         self.assertEqual((self.out / "f.txt").read_bytes(), b"good", "a failed replacement keeps the old file")
 
+    def test_a_connection_that_hangs_is_given_up_and_its_room_is_free(self):
+        """Muse's computer went away in the middle of a file. No end of the file ever comes."""
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        for first in (b"", b"12345"):
+            with self.subTest(first=first), mock.patch.object(gate, "SILENCE_MAX", 0.2):
+                os.write(writer, first)
+                run = self.gate("put task-one out/film.mp4 1000000", gate.Incoming(reader))
+                self.assertEqual((run.code, run.out), (1, b""))
+                self.assertIn("error: nothing came for 0.2 seconds, so nothing was kept: send it again", run.err)
+                self.assertEqual(self.leftovers(), [])
+
     def test_refuses_paths_that_climb_or_collide(self):
         for relpath in ("../x", "a/../../x", "/abs", "", "a//b", "x" * 256, "a/" * 8 + "b", "tab\there"):
             with self.subTest(relpath=relpath):

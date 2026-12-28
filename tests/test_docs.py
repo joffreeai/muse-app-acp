@@ -277,11 +277,14 @@ class TextTests(unittest.TestCase):
         self.assertEqual((config.MAX_TEXT, config.MAX_FILES, tasks.MAX_INPUTS, gate.MAX_FILE, gate.MAX_TASK, tasks.WEEKLY_LIMIT),
                          (1 << 20, 1000, 1 << 30, 1 << 30, 2 << 30, 95))
         self.assertEqual((agent.QUIET_MAX, agent.STUCK_MAX, tasks.DEADLINE.total_seconds(), agent.USED_UP), (150, 900, 86400, -32003))
+        self.assertEqual((runs.START_LIMIT * (2 ** runs.MAX_WAKES - 1), runs.MAX_WAKES, gate.SILENCE_MAX), (75 * 60, 4, 120))
         checks = {
             "README.md": ["after 10 minutes", "six runs", "1 GiB of files to Muse and 2 GiB back", "95%"],
-            "docs/how-it-works.md": ["10 minutes", "660 seconds", "Six runs", "24 hours", "after 5 minutes, then after 10, 20", "95%",
+            "docs/how-it-works.md": ["10 minutes", "660 seconds", "Six runs", "24 hours", "after 5 minutes, then after 10 and after 20",
+                                     "the fourth one in a row", "75 minutes", "after two wakes", "95%",
                                      "for over 5 minutes", "150 seconds", "for 15 minutes", "`-32003`"],
-            "docs/gate.md": ["after 10 minutes", "660 seconds", "| 6 |", "after 5 minutes, then after 10, 20", "24 hours", "50 seconds",
+            "docs/gate.md": ["after 10 minutes", "660 seconds", "| 6 |", "after 5 minutes, then after 10 and after 20", "After 4 in a row", "24 hours", "50 seconds",
+                             "after 2 minutes",
                              "1 MiB each", "1 GiB together, 1000 files", "2 GiB together, 1000 files", "255 bytes, 8 levels", "95%"],
             "docs/troubleshooting.md": ["95%", "its 6 runs were over"],
             "muse-side/how-to-work.md": ["10 minutes"],

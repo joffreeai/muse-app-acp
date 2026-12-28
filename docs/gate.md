@@ -22,7 +22,7 @@ One call is one verb. The gate reads it from `$SSH_ORIGINAL_COMMAND`. Anything e
 ## Statuses
 
 - Muse ends a task as `done`, `blocked` (it needs something that the task does not have), `cancelled` or `failed`.
-- The gate ends it as `failed` when its runs or its time are over, as `expired` when its time was over before a run started, and as `invalid` when its files can't be read.
+- The gate ends it as `failed` when its runs or its time are over or no run starts, as `expired` when its time was over before a run started, and as `invalid` when its files can't be read.
 
 ## Limits
 
@@ -35,8 +35,9 @@ One call is one verb. The gate reads it from `$SSH_ORIGINAL_COMMAND`. Anything e
 | A path in `in/` or `out/` | 255 bytes, 8 levels, no `..`, no symlink |
 | A run of Muse's agent | Muse ends it after 10 minutes. It counts as over 660 seconds after its claim |
 | Runs for one task | 6 |
-| A wake that no run answers | Repeated after 5 minutes, then after 10, 20 and so on |
+| A wake that no run answers | Repeated after 5 minutes, then after 10 and after 20. After 4 in a row the task is given up |
 | The time for a task | 24 hours |
+| A connection on which nothing comes | Given up after 2 minutes |
 | Tasks at a time | One. The others wait, the oldest first |
 | The weekly allowance | From 95% on, Muse gets no new task |
 

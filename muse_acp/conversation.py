@@ -55,10 +55,16 @@ class Conversation:
         `refused` says why Muse does not get it: it was cancelled, say, or Muse can't take a task now. It stays in the
         conversation all the same, for the next request may build on it ("try again", "and bigger")."""
         text, files = ("", []) if refused else self.before()
-        task_id = tasks.submit(self.account, request.text + text, request.files, files, refused)
-        self.tasks.append({"id": task_id, "request": request.text, "words": mark(request.words), "told": bool(refused)})
-        self._save()
-        return self.tasks[-1]
+        task = {"id": tasks.new_id(), "request": request.text, "words": mark(request.words), "told": bool(refused)}
+        self.tasks.append(task)
+        try:
+            self._save()                               # first: nobody would get the report of a task that is in no record
+            tasks.submit(self.account, request.text + text, request.files, files, refused, task["id"])
+        except BaseException:
+            self.tasks.remove(task)
+            self._save()
+            raise
+        return task
 
     def told(self, task):
         task["told"] = True

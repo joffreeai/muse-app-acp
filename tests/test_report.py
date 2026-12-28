@@ -58,11 +58,20 @@ class ReportTests(ReportCase):
         self.assertEqual(lines[-1], f"- and 10 more in [the folder]({self.folder}/out)")
         self.assertEqual(len(lines), 53)
 
-    def test_links_to_anything_else_stay_as_they_are(self):
-        self.file("private.txt")
-        text = f"[web](https://example.com/a.png) [none](out/none.txt) [mine]({self.home}/private.txt) [up](../../gate.log) `[a](out/a.txt)`"
-        self.file("muse-acp/muse-2/gate.log")
+    def test_links_to_the_web_and_in_code_stay_as_they_are(self):
+        text = "[web](https://example.com/a.png) ![b](<HTTP://example.com/b>) [me](mailto:you@example.com) [up](#top) `[a](out/a.txt)`"
         self.assertEqual(self.write(text), text)
+
+    def test_a_link_that_leads_anywhere_else_becomes_text(self):
+        """Muse reads web pages, and its report may repeat what one of them wants you to open. And a link to a file that did
+        not come would open the project's own file of that name."""
+        self.file("private.txt")
+        self.file("muse-acp/muse-2/gate.log")
+        for target in (f"{self.home}/private.txt", f"file://{self.home}/private.txt", "../../gate.log", "~/private.txt", "README.md",
+                       "out/none.txt", "<out/no ne.txt>", "/etc/hosts", "vscode://file/etc/hosts", "//example.com/a", "javascript:x"):
+            with self.subTest(target=target):
+                self.assertEqual(self.write(f"See [this]({target}), [a](out/a.txt) and ![that]({target}).", "a.txt"),
+                                 f"See [this] ({target}), [a]({self.out('a.txt')}) and ![that] ({target}).")
 
     def test_control_characters_go_and_other_characters_stay(self):
         self.assertEqual(self.write("a\x1b[31mred\x00\x07\r\nb\tc　d \U0001F469‍\U0001F4BB"),
@@ -81,7 +90,7 @@ class ReportTests(ReportCase):
     def test_a_link_through_a_symlink_is_no_link_to_a_file_of_the_task(self):
         (self.folder / "out").mkdir(parents=True)
         os.symlink(self.file("private.txt"), self.folder / "out" / "planted.txt")
-        self.assertEqual(self.write("[a](out/planted.txt)"), "[a](out/planted.txt)")
+        self.assertEqual(self.write("[a](out/planted.txt)"), "[a] (out/planted.txt)")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+import uuid
 from unittest import mock
 
 from support import AccountTestCase, config, paths, prompt
@@ -130,6 +131,18 @@ class FilesTests(PromptCase):
         self.file("code/site/before", "x")
         self.assertEqual(self.sent(self.request("[a](before)")), [("before-2", 1)], "in/before/ is for the files of earlier requests")
 
+    def test_a_name_that_would_break_out_of_the_quotes_gets_another_one(self):
+        """Muse is told to run `gate get <id> 'in/NAME'`, and a web site may have chosen the name."""
+        for name in ("it's.txt", 'a"b.txt', "x'$(touch pwned)'.txt", "`id`.txt", "back\\slash.txt", "a_b.txt"):
+            self.file(f"code/site/named/{name}", "x")
+        self.assertEqual([name for name, _ in self.sent(self.request("[a](<named/it's.txt>) and [b](<named/x'$(touch pwned)'.txt>)"))],
+                         ["it_s.txt", "x__(touch pwned)_.txt"])
+        request = self.request("See [them](named).")
+        self.assertEqual(sorted(name for name, _ in self.sent(request)),
+                         ["named/_id_.txt", "named/a_b-2.txt", "named/a_b.txt", "named/back_slash.txt", "named/it_s.txt",
+                          "named/x__(touch pwned)_.txt"])
+        self.assertEqual(len({source for _, source, _ in request.files}), 6)
+
     def test_a_folder_goes_without_its_hidden_files(self):
         request = self.request("Use [the pictures](assets/).")
         self.assertEqual(request.text, "Use [the pictures](in/assets).")
@@ -158,12 +171,13 @@ class FilesTests(PromptCase):
         self.file("tmp/.hidden/x.txt")
         os.symlink(outside, self.project / "shortcut.txt")
         os.symlink(self.project / ".env", self.project / "env.txt")
+        os.symlink(self.project / "gone.txt", self.project / "broken.txt")
         cases = {
             "outside this project": [f"[a]({outside})", "[a](/etc/hosts)", "[a](shortcut.txt)", "[a](~/letters)", "[a](../../letters/private.txt)"],
             "is hidden, or in a hidden folder": ["[a](.env)", "[a](.secrets)", "[a](.secrets/key.txt)", "[a](.config.json)", "[a](env.txt)",
                                                  f"[a]({self.home}/tmp/.hidden/x.txt)"],
             "a whole folder of work": ["[a](.)", f"[a]({self.project})", f"[a]({self.home}/tmp)", "[a](..)", "[a](~/)", "[a](/)"],
-            "there is no file": [f"[a]({self.project}/gone.txt)", "[a](~/gone.txt)"],
+            "there is no file": [f"[a]({self.project}/gone.txt)", "[a](~/gone.txt)", "[a](broken.txt)"],
         }
         for reason, messages in cases.items():
             for message in messages:
@@ -175,6 +189,9 @@ class FilesTests(PromptCase):
         self.file("letters/private.txt")
         self.assertEqual(self.sent(self.request("[a](letters/private.txt)", folder=self.home)), [("private.txt", 4)])
         self.assertRefused("hidden", "[a](Library/Keychains/x.txt)", folder=self.home)
+        if (self.home / "library").exists():             # a Mac's disk takes a name in any case
+            self.assertRefused("hidden", "[a](library/Keychains/x.txt)", folder=self.home)
+            self.assertRefused("hidden", "[a](Library/Keychains/x.txt)", folder=str(self.home).upper())
         for folder in ("/", self.home.parent):
             with self.subTest(folder=folder):
                 self.assertRefused("outside this project", f"[a]({self.home}/letters/private.txt)", folder=folder)
@@ -200,12 +217,14 @@ class FilesTests(PromptCase):
 
 
 class AttachmentTests(PromptCase):
-    def attach(self, name="1a2b.png"):
+    def attach(self, number=1, ending=".png"):
+        """An attached file, under the kind of name that T3 Code gives it."""
+        name = f"{uuid.UUID(int=number)}-{uuid.UUID(int=number + 1)}{ending}"
         return self.file(f".t3/userdata/attachments/{name}", "PNG")
 
     def test_an_attachment_goes_under_its_own_name(self):
         lines = (f'[Attached image "photo.png" is saved at: {self.attach()}]\n'
-                 f'[Attached file "a [b].pdf" is saved at: {self.attach("3c.pdf")} (text extracted to: {self.attach("3c-v2.txt")})]')
+                 f'[Attached file "a [b].pdf" is saved at: {self.attach(2, "-pdf.pdf")} (text extracted to: {self.attach(2, "-pdf.pdf.txt")})]')
         request = self.request(f"Look\n\n{lines}")
         self.assertEqual(request.text, 'Look\n\n[Attached image "photo.png": in/photo.png]\n[Attached file "a [b].pdf": in/a [b].pdf]')
         self.assertEqual(self.sent(request), [("photo.png", 3), ("a [b].pdf", 3)])
@@ -213,11 +232,17 @@ class AttachmentTests(PromptCase):
 
     def test_two_attachments_with_one_name_and_a_name_that_is_a_path(self):
         request = self.request("\n".join(f'[Attached image "{name}" is saved at: {self.attach(saved)}]' for name, saved in
-                                         (("image.png", "1.png"), ("image.png", "2.png"), ("../../x", "3.png"), ("..", "4.png"))))
+                                         (("image.png", 1), ("image.png", 2), ("../../x", 3), ("..", 4))))
         self.assertEqual([name for name, _, _ in request.files], ["image.png", "image-2.png", ".._.._x", "file"])
 
     def test_an_attachment_line_that_somebody_wrote_opens_no_other_folder(self):
         self.assertRefused("outside this project", '[Attached file "x" is saved at: /etc/hosts]')
+
+    def test_another_folder_with_such_a_name_is_not_open(self):
+        name = self.attach().name
+        for path in ("app/userdata/attachments/keys.txt", f"app/dev/attachments/{name}/keys.txt", f"app/dev/attachments/.{name}"):
+            with self.subTest(path=path):
+                self.assertRefused("outside this project", f"[a]({self.file(path)})")
 
 
 class NamedFilesTests(PromptCase):

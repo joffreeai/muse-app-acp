@@ -1,7 +1,7 @@
 """A prompt, as an ACP client sends it, turned into what Muse gets: the request, and the files that go with it.
 
-Only the request goes to Muse. T3 Code puts text of its own around it, for an agent that works on this computer: that stays
-here (`words_of`).
+T3 Code puts text of its own around a request, for an agent that works on this computer: that stays here (`words_of`). When
+a conversation is handed over to Muse, what was said in it before is a part of the request.
 
 Muse can't see this computer. So a file goes with the request when the request links it, as in
 `[logo.png](/home/you/site/logo.png)`, or when it is attached. A path alone sends nothing: the reply then says so. All of it
@@ -29,15 +29,16 @@ AFTER_CONTEXT = "\n\nUser message:\n"
 RESTARTED = "Continue where you left off."        # what T3 Code says when it was closed while an agent was at work
 ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]{1,50}) \"(?P<name>[^\n]{0,500}?)\" is saved at: (?P<path>/[^\n]{0,1500}?)"
                          r"(?: \(text extracted to: [^\n]{0,1500}\))?\]$", re.M)      # with limits: any text may stand here
-ATTACHMENTS_RE = re.compile(r"/(?:userdata|dev)/attachments/[^/]+")
+ATTACHMENTS_RE = re.compile(r".*/(?:userdata|dev)/attachments/[\w-]*[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[^/]*")
 RESULTS_RE = re.compile(r"[^/]+/(?:done|failed)/[^/]+/(?:in|out)/.+")
+UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f'\"`$\\]")        # Muse writes the files' names in its commands, between quotes
 TMP = "/tmp"
 
 
 class Request:
     """What a prompt asks. `words` is what was written, `text` is what Muse gets, `files` go with it as [(path in in/,
     source, size)], and `notes` say what did not go. `restarted` says that T3 Code asks for the reply to an earlier prompt.
-    `refusal` is why the prompt can't go to Muse, or None: it links a file that may not go, say. No file goes then."""
+    `refusal` is why the prompt can't go to Muse, or None (`refuse`)."""
 
     def __init__(self, blocks, folder):
         context, self.words = words_of(blocks)
@@ -45,18 +46,22 @@ class Request:
         if not self.words and not context:
             raise Refused("the message is empty")
         self.files, self.notes, self.refusal = [], [], None
+        self._context = context + AFTER_CONTEXT if context else ""
         self._folder, self._names, self._given = folder, {"before"}, {}      # in/before/ is for the files of earlier requests
         try:
-            text = self._with_links(self._with_attachments(self.words))
+            self.text = self._context + self._with_links(self._with_attachments(self.words))
         except Refused as error:
-            text, self.files, self.refusal = self.words, [], error
-        self.text = context + AFTER_CONTEXT + text if context else text
+            self.refuse(error)
         alone = [name for name in links.named_files(ATTACHED_RE.sub("", self.words))
                  if os.path.realpath(os.path.expanduser(name)) not in self._given]
         if alone:
             example = links.target_for(os.path.abspath(os.path.expanduser(alone[0])))
             self.notes.append(f"Muse did not get {', '.join(alone[:5])}{' and more' if len(alone) > 5 else ''}: it can't see this "
                               f"computer. To send a file, link it: `[{os.path.basename(alone[0])}]({example})`.")
+
+    def refuse(self, error):
+        """It can't go to Muse: it links a file that may not go, say. Its text stays as it was written, and no file goes."""
+        self.text, self.files, self.refusal = self._context + self.words, [], error
 
     def _with_attachments(self, text):
         def one(match):
@@ -75,10 +80,11 @@ class Request:
         """Take a file or a folder along. Returns its path in the task."""
         real = allowed(path, self._folder)
         if real not in self._given:
-            info = os.lstat(real)
-            name = self._free_name(name)
+            info, name = os.lstat(real), UNSAFE_RE.sub("_", name).replace("/", "_").strip()
+            name = self._free("file" if name in ("", ".", "..") else name)
             if stat.S_ISDIR(info.st_mode):
-                self.files += [(f"{name}/{relative}", source, size) for relative, source, size in visible_files(real)]
+                self.files += [(self._free(f"{name}/{UNSAFE_RE.sub('_', relative)}"), source, size)
+                               for relative, source, size in visible_files(real)]
             elif stat.S_ISREG(info.st_mode):
                 self.files.append((name, real, info.st_size))
             else:
@@ -86,14 +92,11 @@ class Request:
             self._given[real] = f"in/{name}"
         return self._given[real]
 
-    def _free_name(self, name):
-        """The name a file gets in in/: its own, or `logo-2.png` when there is a `logo.png` already."""
-        name = re.sub(r"[\x00-\x1f\x7f/]", "_", name).strip()
-        name = "file" if name in ("", ".", "..") else name
-        stem, dot, ending = name.rpartition(".") if "." in name[1:] else (name, "", "")
-        free, number = name, 2
+    def _free(self, path):
+        """The path that a file gets in in/: this one, or `logo-2.png` when there is a `logo.png` already."""
+        (stem, ending), free, number = os.path.splitext(path), path, 2
         while same_file(free) in self._names:
-            free, number = f"{stem}-{number}{dot}{ending}", number + 1
+            free, number = f"{stem}-{number}{ending}", number + 1
         self._names.add(same_file(free))
         return free
 
@@ -134,21 +137,22 @@ def unwrapped(text):
 
 def allowed(path, folder):
     """The real path of a file or folder that may go to Muse. Else Refused, which says what to do instead."""
-    if not os.path.lexists(path):
+    if not os.path.exists(path):
         raise Refused(f"there is no file {path}, which the message links")
     real, home = os.path.realpath(path), os.path.realpath(Path.home())
     ours = os.path.realpath(config.accounts_folder()) + os.sep
-    if ATTACHMENTS_RE.search(real) or (real.startswith(ours) and RESULTS_RE.fullmatch(real[len(ours):])):
+    if ATTACHMENTS_RE.fullmatch(real) or (real.startswith(ours) and RESULTS_RE.fullmatch(real[len(ours):])):
         return real
     hidden = False
     for root in map(os.path.realpath, (folder, tempfile.gettempdir(), TMP)):
-        if (home + os.sep).startswith(root.rstrip(os.sep) + os.sep) and root != home:
+        if any(is_same(root, above) for above in Path(home).parents):
             continue                                   # a folder above the home folder is no project
         if (root + os.sep).startswith(real.rstrip(os.sep) + os.sep):
             raise Refused(f"{path} is a whole folder of work: link the files or folders in it that Muse needs")
         if real.startswith(root + os.sep):
             below = real[len(root) + 1:].split(os.sep)
-            if not any(part.startswith(".") for part in below) and not (root == home and below[0] == "Library"):
+            library = is_same(os.path.join(root, below[0]), os.path.join(home, "Library"))
+            if not library and not any(part.startswith(".") for part in below):
                 return real
             hidden = True
     if hidden:
@@ -156,6 +160,14 @@ def allowed(path, folder):
                       f"under another name into the project's folder, and link the copy")
     raise Refused(f"{path} is outside this project, and what you link goes to Meta's servers. If Muse needs it, copy it into "
                   f"the project's folder or a temporary folder, and link the copy")
+
+
+def is_same(one, other):
+    """Whether two paths lead to one folder, however they are written: a Mac's disk takes `library` for `Library`."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
 
 
 def visible_files(folder):

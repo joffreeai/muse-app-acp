@@ -13,6 +13,7 @@ SHOWN_MAX = 10                     # pictures, sounds and films are shown when t
 LISTED_MAX = 50
 MEDIA = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".webm")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+WEB_RE = re.compile(r"\s*<?(?:https?://|mailto:|#)", re.I)
 FIRST_LINES = {"blocked": "Muse is blocked: the task needs something that it does not have.",
                "cancelled": "The task was cancelled."}
 
@@ -27,16 +28,20 @@ def write(result, notes=()):
 
 def with_links(text, folder):
     """Muse's text, with links to the task's files that open on this computer, and the paths of the files that it shows: a
-    picture, a sound or a film counts only when the text embeds it."""
+    picture, a sound or a film counts only when the text embeds it. A link that leads neither to one of them nor to the web
+    could open another file here, so it becomes text."""
     parts, done, shown = [], 0, set()
     inside = os.path.realpath(folder) + os.sep
-    for one in links.find(text, folder, folder / "out"):
-        path = os.path.realpath(one.path)
+    for one in links.every(text, folder, folder / "out"):
+        path = os.path.realpath(one.path) if one.path else ""
         if path.startswith(inside) and os.path.isfile(path):
             parts += [text[done:one.start], links.target_for(path)]
             done = one.end
             if one.embedded or not is_media(path):
                 shown.add(path)
+        elif not WEB_RE.match(text[one.start:one.end]):
+            parts.append(text[done:one.start - 1] + " ")
+            done = one.start - 1
     return "".join(parts) + text[done:], shown
 
 

@@ -52,17 +52,26 @@ class Cancelled(Exception):
 
 
 class Session:
-    """A conversation that is open here. `turn` is set while a message is being worked on: setting it cancels that turn."""
+    """A conversation that is open here, and its newest turn."""
 
     def __init__(self, conversation):
         self.conversation, self.turn = conversation, None
+
+
+class Turn:
+    """One message, and the thread that works on it. `closed` is set when the client cancels it, and when its answer is
+    ready: from then on the next message may come."""
+
+    def __init__(self, conversation):
+        self.conversation, self.closed, self.thread = conversation, threading.Event(), None
 
 
 class Agent:
     def __init__(self, account, reader, writer):
         self.account, self.reader, self.writer = account, reader, writer
         self.sessions, self.lock = {}, threading.Lock()
-        self.methods = {"initialize": self.initialize, "session/new": self.new, "session/resume": self.resume}
+        self.methods = {"initialize": self.initialize, "session/new": self.new, "session/resume": self.resume,
+                        "session/cancel": self.cancel}
 
     # --- the messages
 
@@ -73,10 +82,14 @@ class Agent:
                 message = json.loads(line)
             except ValueError:
                 if line.strip():
-                    self.write({"id": None, "error": {"code": UNREADABLE, "message": "this line is not JSON"}})
+                    self.fail(None, Failure("this line is not JSON", UNREADABLE))
                 continue
-            if isinstance(message, dict) and isinstance(message.get("method"), str):
-                self.take(message.get("id"), message["method"], message.get("params"))
+            if not isinstance(message, dict):
+                self.fail(None, Failure("this line is not a request", WRONG_REQUEST))
+            elif "id" not in message:
+                self.notice(message)
+            elif "result" not in message and "error" not in message:       # those answer a request, and this agent makes none
+                self.take(message["id"], message)
 
     def write(self, message):
         try:
@@ -86,27 +99,30 @@ class Agent:
         except (OSError, ValueError):
             pass                                       # the client went away: `serve` ends when it sees the end of stdin
 
-    def take(self, number, method, params):
-        """One request, or a notification, which has no number and gets no answer."""
-        params = params if isinstance(params, dict) else {}
+    def fail(self, number, error):
+        self.write({"id": number, "error": error_of(error)})
+
+    def notice(self, message):
+        """A message without an id, which gets no answer. A cancel is the only one that means something here."""
+        if message.get("method") == "session/cancel" and isinstance(message.get("params"), dict):
+            self.cancel(message["params"])
+
+    def take(self, number, message):
+        """One request. The answer to a prompt comes when its turn is over, and all others are answered at once."""
+        method, params = message.get("method"), message.get("params")
         try:
-            if method == "session/cancel":
-                session = self.sessions.get(params.get("sessionId"))
-                if session and session.turn:
-                    session.turn.set()
-            elif method == "session/prompt":
-                session = self.session(params)
-                if session.turn:
-                    raise Failure("Muse still works on the last message of this conversation", WRONG_REQUEST)
-                session.turn = threading.Event()
-                threading.Thread(target=self.turn, args=(number, session, params.get("prompt")), daemon=True).start()
+            if not isinstance(method, str):
+                raise Failure("a request names its method", WRONG_REQUEST)
+            if not isinstance(params, dict) and params is not None:
+                raise Failure("params must be an object", WRONG_PARAMS)
+            if method == "session/prompt":
+                self.prompt(number, params or {})
             elif method in self.methods:
-                self.write({"id": number, "result": self.methods[method](params)})
+                self.write({"id": number, "result": self.methods[method](params or {})})
             else:
                 raise Failure(f"this agent has no method {clean(method)}", NO_METHOD)
         except Exception as error:
-            if number is not None:
-                self.write({"id": number, "error": error_of(error)})
+            self.fail(number, error)
 
     def initialize(self, _params):
         return {"protocolVersion": PROTOCOL, "authMethods": [],
@@ -122,60 +138,80 @@ class Agent:
         return {"sessionId": conversation.id}
 
     def resume(self, params):
-        conversation = Conversation(self.account, params.get("sessionId"), folder_of(params))
+        conversation = Conversation(self.account, str(params.get("sessionId")), folder_of(params))
         if conversation.id not in self.sessions:
             if not conversation.load():
                 raise self.unknown(params)
             self.sessions[conversation.id] = Session(conversation)
         return {}
 
-    def session(self, params):
-        session = self.sessions.get(params.get("sessionId"))
-        if session is None:
-            raise self.unknown(params)
-        return session
+    def cancel(self, params):
+        session = self.sessions.get(str(params.get("sessionId")))
+        if session and session.turn:
+            session.turn.closed.set()
+        return {}
 
     def unknown(self, params):
         return Failure("this conversation is not known here", NO_SESSION, sessionId=params.get("sessionId"))
 
     # --- a turn: from a message to its answer
 
-    def turn(self, number, session, blocks):
+    def prompt(self, number, params):
+        session = self.sessions.get(str(params.get("sessionId")))
+        if session is None:
+            raise self.unknown(params)
+        before, turn = session.turn, Turn(session.conversation)
+        if before and not before.closed.is_set():
+            raise Failure("Muse still works on the last message of this conversation", WRONG_REQUEST)
+        turn.thread = threading.Thread(target=self.work, args=(number, turn, before, params.get("prompt")), daemon=True)
+        session.turn = turn
+        turn.thread.start()
+
+    def work(self, number, turn, before, blocks):
+        if before:
+            before.thread.join()                       # one that was cancelled a moment ago still has to end, and to answer
         try:
-            self.answer(session, Request(blocks, session.conversation.folder))
+            self.answer(turn, blocks)
             outcome = {"result": {"stopReason": "end_turn"}}
         except Cancelled:
             outcome = {"result": {"stopReason": "cancelled"}}
         except Exception as error:
             outcome = {"error": error_of(error)}
-        session.turn = None                            # before the answer: the client's next message may follow it at once
+        turn.closed.set()                              # before the answer: the client's next message may follow it at once
         self.write({"id": number, **outcome})
 
-    def answer(self, session, request):
+    def answer(self, turn, blocks):
         """What the client gets: first the report that it still misses, when there is one, and then what comes of its message.
         A message that Muse does not get stays in the conversation too (`Conversation.send`)."""
-        conversation = session.conversation
-        task = conversation.untold()
+        conversation = turn.conversation
+        request, task = Request(blocks, conversation.folder), conversation.untold()
         if task is None and request.restarted:
             if not conversation.tasks:
                 raise Failure("there is no task here to go on with: say again what Muse should do")
             task = conversation.tasks[-1]              # it was told, but the client may have missed it
         if task and conversation.asks_for(task, request):
-            return self.follow(session, task)
+            return self.follow(turn, task)
         if task and not request.refusal:
             try:
-                self.follow(session, task)
+                self.follow(turn, task, more=True)
             except Failure:
                 pass                                   # it is the old task's: the message is about something new
             except Cancelled:
                 conversation.send(request, "it was cancelled")
                 raise
+            request = Request(blocks, conversation.folder)       # that took a while: its links may lead elsewhere now
         view = tasks.look(self.account)
         refusal = request.refusal or (self.no_muse(view) if view["problem"] not in (None, "quiet") else None)
+        if not refusal:
+            try:
+                task = conversation.send(request)
+            except Refused as error:                   # its files are too large together, say
+                request.refuse(error)
+                refusal = error
         if refusal:                                    # at once, so that the client can ask another agent
             conversation.send(request, str(refusal))
             raise refusal
-        self.follow(session, conversation.send(request), request)
+        self.follow(turn, task, request)
 
     def no_muse(self, view, more=""):
         message = f"Muse account {self.account.name} can't take a task now: {view['why']}{more}"
@@ -183,9 +219,10 @@ class Agent:
             return Failure(message)
         return Failure(message, USED_UP, **({"resetsAt": view["resets_at"]} if view["resets_at"] else {}))
 
-    def follow(self, session, task, request=None):
-        """Show how a task goes until it ends, and then what came of it. `request` is there when the task is new."""
-        card = Card(self, session)
+    def follow(self, turn, task, request=None, more=False):
+        """Show how a task goes until it ends, and then what came of it. `request` is there when the task is new, and `more`
+        when another task's report follows in the same answer."""
+        card = Card(self, turn)
         sent = [f"Sent: {tasks.describe(request.files)}"] if request and request.files else []
         notes = request.notes if request else []
         since, patience = None, QUIET_MAX if request else STUCK_MAX      # how long Muse may be away, and no run works on it
@@ -197,44 +234,46 @@ class Agent:
             if view["problem"] and not state["working"]:
                 title, since = f"Waiting for Muse: {view['why']}", since or time.monotonic()
                 if time.monotonic() - since > patience:
-                    self.drop(session, task)
+                    self.drop(turn, task)
                     card.show("Muse can't take the task", status="failed")
                     raise self.no_muse(view, ". The task was taken back")
             else:
                 title, since, patience = title_of(state), None, STUCK_MAX
             here = [f"So far: {tasks.describe(state['files'])}"] if state["files"] else []
             card.show(title, sent + here + notes)
-            if session.turn.wait(LOOK_EVERY):
-                self.drop(session, task)
+            if turn.closed.wait(LOOK_EVERY):
+                self.drop(turn, task)
                 card.show("Cancelled", status="failed")
                 raise Cancelled
         result = tasks.Result(self.account, task["id"])
         if result.folder is None:
-            session.conversation.told(task)
+            turn.conversation.told(task)
             card.show("The task is gone", status="failed")
-            raise Failure(f"the task {task['id']} is no longer in the folder of Muse account {self.account.name}")
+            raise Failure(f"the task {task['id']} is no longer in the folder of Muse account {self.account.name}: say again what "
+                          f"Muse should do")
         failed = result.status not in config.ENDED_IN_DONE
         card.show({"done": "Muse is done", "blocked": "Muse needs something", "cancelled": "Cancelled"}.get(result.status, "Muse did not do it"),
                   sent + ([f"Made: {tasks.describe(result.files)}"] if result.files else []), "failed" if failed else "completed")
-        self.update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": report.write(result, notes)}})
-        session.conversation.told(task)
+        text = report.write(result, notes) + ("\n\n" if more else "")          # clients put one report right behind the other
+        self.update(turn, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+        turn.conversation.told(task)
         if failed:
             raise Failure("Muse did not do this task: its report says why")
 
-    def drop(self, session, task):
+    def drop(self, turn, task):
         """Cancel a task that the client no longer waits for."""
         tasks.cancel(self.account, task["id"])
-        session.conversation.told(task)
+        turn.conversation.told(task)
 
-    def update(self, session, update):
-        self.write({"method": "session/update", "params": {"sessionId": session.conversation.id, "update": update}})
+    def update(self, turn, update):
+        self.write({"method": "session/update", "params": {"sessionId": turn.conversation.id, "update": update}})
 
 
 class Card:
     """The tool call that shows how a task stands. It is sent when something changed."""
 
-    def __init__(self, agent, session):
-        self.agent, self.session = agent, session
+    def __init__(self, agent, turn):
+        self.agent, self.turn = agent, turn
         self.id, self.shown = f"muse-{config.random_suffix(12)}", None
 
     def show(self, title, lines=(), status="in_progress"):
@@ -242,7 +281,7 @@ class Card:
                   "content": [{"type": "content", "content": {"type": "text", "text": line}} for line in lines]}
         if fields != self.shown:
             first = {"sessionUpdate": "tool_call", "kind": "other"} if self.shown is None else {"sessionUpdate": "tool_call_update"}
-            self.agent.update(self.session, {**first, "toolCallId": self.id, **fields})
+            self.agent.update(self.turn, {**first, "toolCallId": self.id, **fields})
             self.shown = fields
 
 

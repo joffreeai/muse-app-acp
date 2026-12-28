@@ -6,6 +6,7 @@ The client starts `muse-acp serve` as a program of its own, as T3 Code does. Mus
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -193,12 +194,25 @@ class ProtocolTests(AgentCase):
     def test_lines_that_are_no_requests(self):
         self.client.write(b"nonsense\n")
         self.assertEqual(self.client.answer(None)["error"]["code"], agent.UNREADABLE)
-        for line in (b"\n", b"5\n", b"[]\n", b'{"jsonrpc":"2.0","id":7,"result":{}}\n', b'{"jsonrpc":"2.0","method":"session/other"}\n',
-                     b'{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session-none"}}\n'):
+        for line in (b"\n", b'{"jsonrpc":"2.0","id":7,"result":{}}\n', b'{"jsonrpc":"2.0","method":"session/other"}\n', b"{}\n",
+                     b'{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session-none"}}\n',
+                     b'{"jsonrpc":"2.0","method":"session/cancel","params":[]}\n'):
             self.client.write(line)
         self.client.cancel(self.session)                 # nothing is being worked on
         self.assertIn("result", self.client.call("initialize"))
         self.assertEqual(self.client.answers, {}, "none of them gets an answer")
+
+    def test_a_request_in_a_wrong_form_gets_an_error_so_that_nobody_waits(self):
+        for line, number, code in ((b"5", None, agent.WRONG_REQUEST), (b"[]", None, agent.WRONG_REQUEST),
+                                   (b'{"jsonrpc":"2.0","id":70}', 70, agent.WRONG_REQUEST),
+                                   (b'{"jsonrpc":"2.0","id":"a","method":5}', "a", agent.WRONG_REQUEST),
+                                   (b'{"jsonrpc":"2.0","id":71,"method":"session/new","params":["x"]}', 71, agent.WRONG_PARAMS),
+                                   (b'{"jsonrpc":"2.0","id":72,"method":"session/prompt","params":{"sessionId":[]}}', 72, agent.NO_SESSION),
+                                   (b'{"jsonrpc":"2.0","id":73,"method":"session/prompt"}', 73, agent.NO_SESSION),
+                                   (b'{"jsonrpc":"2.0","id":null,"method":"session/other"}', None, agent.NO_METHOD)):
+            with self.subTest(line=line):
+                self.client.write(line + b"\n")
+                self.assertEqual(self.client.answer(number)["error"]["code"], code)
 
     def test_a_bug_gives_an_error_and_not_silence(self):
         self.start(more="def broken(*_): raise KeyError('x')\nconversation.Conversation.send = broken")
@@ -296,6 +310,18 @@ class TurnTests(AgentCase):
                       "is outside this project", text)
         self.ended(number)
 
+    def test_a_message_that_is_too_large_to_go(self):
+        self.start(more="from muse_acp import tasks; tasks.MAX_INPUTS = 10")
+        self.file("site/film.mov", "FILM" * 9)
+        error = self.client.answer(self.ask("Cut [this](film.mov)."))["error"]
+        self.assertEqual((error["code"], error["message"]),
+                         (agent.FAILED, "the files are over 1 GiB together: that is the most a task takes"))
+        self.assertEqual(self.tasks_in("inbox", "claimed", "failed"), [])
+        number = self.ask("Then tell me how.")
+        _, text = self.do()
+        self.assertIn("## Request 1\n\nCut [this](film.mov).\n\n## What came of request 1: cancelled", text)
+        self.ended(number)
+
     def test_what_did_not_go_is_in_the_reply(self):
         path = self.file("site/script.txt", "Hello")
         number = self.ask(f"Narrate {path}.")
@@ -353,6 +379,40 @@ class CancelTests(AgentCase):
         self.assertEqual(self.client.said(), ["A film."])
 
 
+    def test_a_message_right_after_the_cancel(self):
+        """A client need not wait for the answer to the message that it cancelled. Here the cancel takes a while."""
+        self.start(more="import time\nfrom muse_acp import tasks\ncancel = tasks.cancel\n"
+                        "def slow(*args): time.sleep(0.5); cancel(*args)\ntasks.cancel = slow")
+        first = self.ask("Make a logo.")
+        self.client.until("Waiting for Muse to take the task")
+        self.client.cancel(self.session)
+        second = self.ask("Make it blue.")
+        while first not in self.client.answers:
+            self.client.hear()
+        self.assertEqual(self.client.titles(), ["Cancelled"], "the first turn ends before the next one shows anything")
+        self.ended(first, "cancelled")
+        _, text = self.do(result="Blue.")
+        self.assertTrue(text.startswith("Make it blue.\n"))
+        self.assertIn("Make a logo.\n\n## What came of request 1: cancelled", text)
+        self.ended(second)
+        self.assertEqual(self.client.said(), ["Blue."])
+
+    def test_a_message_that_is_cancelled_before_its_turn_begins(self):
+        self.start(more="import time\nfrom muse_acp import tasks\ncancel = tasks.cancel\n"
+                        "def slow(*args): time.sleep(0.3); cancel(*args)\ntasks.cancel = slow")
+        numbers = [self.ask("One.")]
+        self.client.until("Waiting for Muse to take the task")
+        for words in ("Two.", "Three."):
+            self.client.cancel(self.session)
+            numbers.append(self.ask(words))
+        self.ended(numbers[0], "cancelled")
+        self.ended(numbers[1], "cancelled")
+        _, text = self.do()
+        self.assertTrue(text.startswith("Three.\n"))
+        self.assertIn("## Request 2\n\nTwo.\n\n## What came of request 2: cancelled", text)
+        self.ended(numbers[2])
+
+
 class ComeBackTests(AgentCase):
     """The client went away in the middle of a task: the owner closed it, or updated it."""
 
@@ -401,7 +461,23 @@ class ComeBackTests(AgentCase):
                 self.assertTrue(text.startswith("Make a film.\n"))
                 self.assertIn(result, text)
                 self.ended(number)
-                self.assertEqual(self.client.said(), [result, "A film."])
+                self.assertEqual(self.client.said(), [f"{result}\n\n", "A film."])
+
+    def test_a_link_that_leads_elsewhere_by_the_time_the_old_task_is_over(self):
+        """The old task can take an hour, and meanwhile the project changes."""
+        self.file("site/config/settings.txt", "harmless")
+        self.file("secrets/settings.txt", "SECRET")
+        self.ask("Make a logo.")
+        first, _ = self.wake()
+        self.client.until("Muse is at work")
+        self.come_back()
+        number = self.ask("Explain [this](config/settings.txt).")
+        self.client.until("Muse is at work")
+        shutil.rmtree(self.project / "config")
+        os.symlink(self.home / "secrets", self.project / "config")
+        self.gate_finish(f"{first} done", b"A logo.")
+        self.assertIn("is outside this project", self.client.answer(number)["error"]["message"])
+        self.assertEqual((self.client.said(), self.tasks_in("inbox", "claimed")), (["A logo.\n\n"], []))
 
     def test_a_new_message_that_is_cancelled_while_the_old_task_goes_on(self):
         self.ask("Make a logo.")

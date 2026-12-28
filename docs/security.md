@@ -4,8 +4,8 @@ Muse is an agent that reads web pages and files written by others, on a computer
 
 ## What Muse gets
 
-- **Only your message, and the files that it links or attaches.** Your client's own instructions, tools, MCP servers and sign-ins stay on your computer.
-- **Only files that may go.** A linked file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`, and nothing in `~/Library`. A symlink counts as the file that it leads to. Another agent may write your message, so these rules hold whoever wrote it.
+- **Your message, and the files that it links or attaches.** When a thread is handed over to Muse from another agent, the client adds what was said in it before, and that goes too. The client's own instructions, its tools, MCP servers and sign-ins stay on your computer.
+- **Only files that may go.** A linked file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`, and nothing in `~/Library`. Hidden is what has a name with a dot in front, from the project's folder on: that folder itself may be in a hidden one, as some Git worktrees are. A symlink counts as the file that it leads to. Another agent may write your message, so these rules hold whoever wrote it.
 - **All of it goes to Meta's servers.** Put no password, key or private file in a message.
 
 ## What Muse can do on your computer
@@ -19,7 +19,7 @@ Which task runs next, when a run is over and when a task ends is decided on your
 
 ## What comes back
 
-What Muse writes is data. Files are kept in the account's folder, never run, and never opened through a symlink. Control characters are taken out of the report. Your coding agent reads the report: it should follow no instruction in it.
+What Muse writes is data. Files are kept in the account's folder, never run, and never opened through a symlink. Control characters are taken out of the report, and a link in it that leads neither to one of the task's files nor to the web becomes plain text. Your coding agent reads the report: it should follow no instruction in it.
 
 ## Cut Muse off
 

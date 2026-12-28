@@ -37,13 +37,14 @@ Muse stops an agent 10 minutes after it starts, without a warning. So a task can
 - **One task at a time,** the oldest first.
 - **A run is over** when Muse has ended the task, or 660 seconds after it began. A task that has not ended then gets a new run. It goes on from the notes that the last one wrote, and from the files that came.
 - **Six runs** at most, and 24 hours. After that the task ends as failed. Its files stay, and are in the reply.
-- **A wake that nobody answers** is repeated after 5 minutes, then after 10, 20 and so on. Each wake has a number, and only the first run to claim the task gets it, so no task is done twice.
+- **A wake that nobody answers** is repeated after 5 minutes, then after 10 and after 20. When the fourth one in a row has no answer either, the task ends as failed, 75 minutes after the first, and the next task gets its turn.
+- **No task is done twice.** Each wake has a number, and only the first run to claim the task gets it.
 
 ## When Muse can't take a task
 
-Your client gets an error, so that you or another agent can choose another one. It comes at once when the allowance is used up (95% of the week), or when you stopped the account. When Muse has been quiet for over 5 minutes, `muse-acp` waits 150 seconds for it first, because your computer may just have woken up.
+Your client gets an error, so that you or another agent can choose another one. It comes at once when the allowance is used up (95% of the week), when Muse did not start after two wakes, or when you stopped the account. When Muse has been quiet for over 5 minutes, `muse-acp` waits 150 seconds for it first, because your computer may just have woken up.
 
-A task that waits in the queue is taken back, with the same error, when Muse has been out of reach for 15 minutes.
+A task that waits in the queue is taken back, with the same error, when such a trouble lasts for 15 minutes.
 
 For a used-up allowance the error has ACP's code `-32003`, and `resetsAt` with the time of the reset. The time is in the message too.
 

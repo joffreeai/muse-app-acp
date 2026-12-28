@@ -201,7 +201,11 @@ def fits(files):
     return taken
 
 
-def submit(account, text, files=(), earlier=(), refused=None, now=None):
+def new_id(now=None):
+    return f"task-{now or config.now_utc():%Y%m%d-%H%M%S}-{config.random_suffix(6)}"
+
+
+def submit(account, text, files=(), earlier=(), refused=None, task_id=None, now=None):
     """Hand a task to the account, and return its id. `files` are copied, and all of them must fit. `earlier` are files of
     the account's own earlier tasks: they are linked, and only those that still fit.
 
@@ -215,7 +219,7 @@ def submit(account, text, files=(), earlier=(), refused=None, now=None):
         raise Refused(f"these are {len(files)} files: a task takes at most {config.MAX_FILES}")
     if sum(size for _, _, size in files) > MAX_INPUTS:
         raise Refused("the files are over 1 GiB together: that is the most a task takes")
-    task_id = f"task-{now:%Y%m%d-%H%M%S}-{config.random_suffix(6)}"
+    task_id = task_id or new_id(now)
     data = f"---\nid: {task_id}\ncreated_at: {config.iso(now)}\ndeadline: {config.iso(now + DEADLINE)}\n---\n\n{text.strip()}\n".encode("utf-8", "replace")
     if len(data) > config.MAX_TEXT:
         raise Refused("the text is over 1 MiB: put the long part in a file, and link it")

@@ -1,0 +1,177 @@
+"""A prompt, as an ACP client sends it, turned into what Muse gets: the request, and the files that go with it.
+
+Only the request goes to Muse. T3 Code puts text of its own around it, for an agent that works on this computer: that stays
+here (`words_of`).
+
+Muse can't see this computer. So a file goes with the request when the request links it, as in
+`[logo.png](/home/you/site/logo.png)`, or when it is attached. A path alone sends nothing: the reply then says so. All of it
+goes to Meta's servers, and a link is easily written. So Muse gets only files of the project's folder, temporary files,
+attachments, and what Muse made before. It never gets a hidden file, such as `.env` or a key in `.ssh`.
+
+Python 3.9 standard library only. Tests: tests/test_prompt.py.
+"""
+import os
+import re
+import stat
+import tempfile
+import unicodedata
+from pathlib import Path
+
+from . import config, links
+from .paths import Refused, clean
+
+# What T3 Code puts around a request (v0.1.17 puts its instructions before it, v0.1.18 after it).
+SECTION_RE = re.compile(r"\s*<(t3_code(?:_[a-z]+)*_instructions)>.*?</\1>\s*", re.S)
+ABOUT_T3_RE = re.compile(r"\s*<runtime_info>In case you're asked: you are running in T3 Code")
+APP_CONTEXT_RE = re.compile(r"\s*<(external_[^\s<>]+)(?: updated_at=\"[^\"]*\")?>.*</\1>\s*", re.S)
+AFTER_CONTEXT = "\n\nUser message:\n"             # before it: what was said in the thread while Muse was not its agent
+RESTARTED = "Continue where you left off."        # what T3 Code says when it was closed while an agent was at work
+ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]+) \"(?P<name>[^\n]*?)\" is saved at: (?P<path>/[^\n]*?)"
+                         r"(?: \(text extracted to: [^\n]*\))?\]$", re.M)
+ATTACHMENTS_RE = re.compile(r"/(?:userdata|dev)/attachments/[^/]+")
+RESULTS_RE = re.compile(r"[^/]+/(?:done|failed)/[^/]+/(?:in|out)/.+")
+
+
+class Request:
+    """What a prompt asks. `words` is what was written, `text` is what Muse gets, `files` go with it as [(path in in/,
+    source, size)], `notes` say what did not go, and `restarted` says that T3 Code asks for the reply to an earlier prompt."""
+
+    def __init__(self, blocks, folder):
+        context, self.words = words_of(blocks)
+        self.restarted = not context and self.words.startswith(RESTARTED)
+        self.files, self.notes = [], []
+        self._folder, self._names, self._given = folder, {"before"}, {}      # in/before/ is for the files of earlier requests
+        text = self._with_links(self._with_attachments(self.words))
+        self.text = context + AFTER_CONTEXT + text if context else text
+        if not self.text.strip():
+            raise Refused("the message is empty")
+        alone = links.named_files(ATTACHED_RE.sub("", self.words))
+        if alone:
+            example = links.target_for(os.path.abspath(os.path.expanduser(alone[0])))
+            self.notes.append(f"Muse did not get {', '.join(alone[:5])}{' and more' if len(alone) > 5 else ''}: it can't see this "
+                              f"computer. To send a file, link it: `[{os.path.basename(alone[0])}]({example})`.")
+
+    def _with_attachments(self, text):
+        def one(match):
+            name = self._add(match.group("path"), match.group("name"))
+            return f"[Attached {match.group('kind')} \"{match.group('name')}\": {name}]"
+        return ATTACHED_RE.sub(one, text)
+
+    def _with_links(self, text):
+        parts, done = [], 0
+        for link in links.find(text, self._folder):
+            if link.path:
+                parts += [text[done:link.start], links.target_for(self._add(link.path, os.path.basename(link.path)))]
+                done = link.end
+        return "".join(parts) + text[done:]
+
+    def _add(self, path, name):
+        """Take a file or a folder along. Returns its path in the task."""
+        real = allowed(path, self._folder)
+        if real not in self._given:
+            info = os.lstat(real)
+            name = self._free_name(name)
+            if stat.S_ISDIR(info.st_mode):
+                self.files += [(f"{name}/{relative}", source, size) for relative, source, size in visible_files(real)]
+            elif stat.S_ISREG(info.st_mode):
+                self.files.append((name, real, info.st_size))
+            else:
+                raise Refused(f"{path} is neither a file nor a folder")
+            self._given[real] = f"in/{name}"
+        return self._given[real]
+
+    def _free_name(self, name):
+        """The name a file gets in in/: its own, or `logo-2.png` when there is a `logo.png` already."""
+        name = re.sub(r"[\x00-\x1f\x7f/]", "_", name).strip()
+        name = "file" if name in ("", ".", "..") else name
+        stem, dot, ending = name.rpartition(".") if "." in name[1:] else (name, "", "")
+        free, number = name, 2
+        while same_file(free) in self._names:
+            free, number = f"{stem}-{number}{dot}{ending}", number + 1
+        self._names.add(same_file(free))
+        return free
+
+
+def same_file(name):
+    """The name as a disk may see it: on a Mac, `Logo.png` and `logo.png` are one file."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def words_of(blocks):
+    """(what was said before, what is asked now), out of the content blocks of a prompt."""
+    text, after_link = "", False
+    for block in blocks if isinstance(blocks, list) else ():
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind == "text" and isinstance(block.get("text"), str):
+            piece = block["text"]
+            if ABOUT_T3_RE.match(piece) or APP_CONTEXT_RE.fullmatch(piece):
+                continue
+            text += ("" if after_link or not text else "\n\n") + unwrapped(piece)
+            after_link = False
+        elif kind == "resource_link" and isinstance(block.get("uri"), str):       # some clients send a mentioned file this way
+            name = links.label_for(str(block.get("name") or os.path.basename(block["uri"])))
+            text, after_link = text + f"[{name}](<{block['uri']}>)", True
+        else:
+            raise Refused(f"this agent takes text and links to files, not {clean(kind)!r}")
+    context, _, words = text.rpartition(AFTER_CONTEXT)
+    return context.strip(), words.strip()
+
+
+def unwrapped(text):
+    """A text block without the instructions and tags that T3 Code puts around a request."""
+    rest = text
+    while SECTION_RE.match(rest):
+        rest = rest[SECTION_RE.match(rest).end():]
+    opened, end = re.match(r"\s*<user_request>", rest), rest.rfind("</user_request>")
+    return rest[opened.end():end].strip("\r\n") if opened and end >= opened.end() else rest
+
+
+def allowed(path, folder):
+    """The real path of a file or folder that may go to Muse. Else Refused, which says what to do instead."""
+    if not os.path.lexists(path):
+        raise Refused(f"there is no file {path}, which the message links")
+    real, home = os.path.realpath(path), os.path.realpath(Path.home())
+    ours = os.path.realpath(config.accounts_folder()) + os.sep
+    if ATTACHMENTS_RE.search(real) or (real.startswith(ours) and RESULTS_RE.fullmatch(real[len(ours):])):
+        return real
+    hidden = False
+    for root in map(os.path.realpath, (folder, tempfile.gettempdir(), "/tmp")):
+        if (home + os.sep).startswith(root.rstrip(os.sep) + os.sep) and root != home:
+            continue                                   # a folder above the home folder is no project
+        if (root + os.sep).startswith(real.rstrip(os.sep) + os.sep):
+            raise Refused(f"{path} is a whole folder of work: link the files or folders in it that Muse needs")
+        if real.startswith(root + os.sep):
+            below = real[len(root) + 1:].split(os.sep)
+            if not any(part.startswith(".") for part in below) and not (root == home and below[0] == "Library"):
+                return real
+            hidden = True
+    if hidden:
+        raise Refused(f"{path} is hidden, or in a hidden folder, and such files often hold secrets. If Muse needs it, copy it "
+                      f"under another name into the project's folder, and link the copy")
+    raise Refused(f"{path} is outside this project, and what you link goes to Meta's servers. If Muse needs it, copy it into "
+                  f"the project's folder or a temporary folder, and link the copy")
+
+
+def visible_files(folder):
+    """[(relative path, path, size)]: the files of a folder, without the hidden ones. A symlink in it is refused."""
+    found = []
+
+    def visit(current, prefix):
+        for entry in sorted(os.listdir(current)):
+            if entry.startswith("."):
+                continue
+            path = os.path.join(current, entry)
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode):
+                visit(path, f"{prefix}{entry}/")
+            elif stat.S_ISREG(info.st_mode):
+                found.append((prefix + entry, path, info.st_size))
+            else:
+                raise Refused(f"{path} is a symlink or a special file: link the real files")
+            if len(found) > config.MAX_FILES:
+                raise Refused(f"{folder} holds over {config.MAX_FILES} files: that is the most a task takes")
+
+    visit(folder, "")
+    if not found:
+        raise Refused(f"{folder} holds no file that could go to Muse")
+    return found

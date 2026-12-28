@@ -1,14 +1,14 @@
-"""The runs of a task: which task a worker's agent works on next, and when a run is over.
+"""The runs of a task: which task Muse works on next, and when a run is over.
 
-Muse stops an agent's run 10 minutes after it starts, and says nothing. So a task that has not ended gets a new run when
-its last one is over, and the agent goes on from its own notes and from the files it has sent. All of that is decided
-here, on the owner's computer. The worker's hook only asks (`muse-gate watch`), and wakes the agent when it is told to.
+Muse stops a run 10 minutes after it starts, and says nothing. So a task that has not ended gets a new run when its last
+one is over, and Muse goes on from its own notes and from the files it has sent. All of that is decided here, on the
+owner's computer. Muse's hook only asks (`muse-gate watch`), and wakes Muse when it is told to.
 
-A task in claimed/ has a file `runs`: a line `<time> woken` for each wake, and a line `<time> started <number>` when an
-agent answers one with `muse-gate claim`. The number says which wake it answers.
+A task in claimed/ has a file `runs`: a line `<time> woken` for each wake, and a line `<time> started <number>` when a run
+answers one with `muse-gate claim`. The number says which wake it answers.
 
-The gate and `muse-task` can both be at work on a queue. So whoever reads how a task stands and then changes it, does both
-while it holds the queue's lock (`locked`).
+The gate and several `muse-acp` can be at work on one queue. So whoever reads how a task stands and then changes it, does
+both while it holds the queue's lock (`locked`).
 
 Python 3.9 standard library only. Tests: tests/test_runs.py.
 """
@@ -21,7 +21,7 @@ import stat
 from pathlib import Path
 
 from . import config, paths
-from .paths import Refused, atomic_write, files_under, task_folders
+from .paths import Refused, atomic_write, task_folders
 
 RUN_LIMIT = 600                    # Muse stops a run this many seconds after it starts
 RUN_OVER = 660                     # so a run is over this long after its claim, even when a script it left behind still calls
@@ -33,7 +33,7 @@ RECORD_MAX = 1 << 16
 
 @contextlib.contextmanager
 def locked(root):
-    """Hold the queue's lock. Nobody waits for a worker while they hold it, and it is never taken twice."""
+    """Hold the queue's lock. Nobody waits for Muse while they hold it, and it is never taken twice."""
     handle = os.open(Path(root) / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -50,8 +50,8 @@ def since(moment, now):
 
 class Runs:
     """What is known of a task's runs: `wakes` and `count` (the runs that started), `unanswered` (the wakes since the
-    last start), `open_to` (the numbers of the wakes whose agents may claim the task) and `last` (the time of the last
-    wake or start)."""
+    last start), `open_to` (the numbers of the wakes that may claim the task) and `last` (the time of the last wake or
+    start)."""
 
     def __init__(self, task):
         self.wakes = self.count = self.unanswered = 0
@@ -70,11 +70,11 @@ class Runs:
                 self.open_to = [number or str(self.wakes)]
 
     def working(self, now):
-        """An agent has started on the task, and its run may still be going."""
+        """A run has started on the task, and may still be going."""
         return self.count > 0 and not self.unanswered and since(self.last, now) < RUN_OVER
 
     def starting(self, now):
-        """An agent was woken for the task a moment ago."""
+        """Muse was woken for the task a moment ago."""
         return self.unanswered > 0 and since(self.last, now) < START_LIMIT
 
     def resting(self, now):
@@ -95,7 +95,7 @@ def past_deadline(task, now):
 
 
 def why_over(task, now):
-    """(status, reason) when a claimed task that no agent works on gets no other run, or None when it does."""
+    """(status, reason) when a claimed task that no run works on gets no other one, or None when it does."""
     runs = Runs(task)
     if runs.working(now) or runs.starting(now):
         return None
@@ -127,21 +127,15 @@ def close(root, task, status, result):
 
 
 def end(root, place, task_id, status, reason):
-    """End a task that its agent did not end: say why in result.md, and move it. What the agent sent stays in out/."""
+    """End a task that Muse did not end: say why in result.md, and move it. What Muse sent stays in out/."""
     task = Path(root) / place / task_id
     runs = Runs(task)
-    try:
-        sent = [relative for relative, _, _ in files_under(task / "out")]
-    except Refused:
-        sent = []
-    lines = [f"muse-pool ended this task: {reason}.", "",
-             f"Wakes: {runs.wakes}. Runs that started: {runs.count}. Files that came: {len(sent)}."]
-    lines += [f"- out/{relative}" for relative in sent]
-    close(root, task, status, ("\n".join(lines) + "\n").encode("utf-8", "replace"))
+    close(root, task, status, f"Muse did not finish this task: {reason}. Muse was woken {runs.wakes} times and started "
+                              f"{runs.count} runs.\n".encode("utf-8", "replace"))
 
 
 def settle(root, now):
-    """End every task whose time is over, so that nobody waits for an agent that will not come."""
+    """End every task whose time is over, so that nobody waits for a run that will not come."""
     root = Path(root)
     for place in ("claimed", "inbox"):
         for task_id in task_folders(root / place):
@@ -150,7 +144,7 @@ def settle(root, now):
                 if place == "claimed":
                     over = why_over(task, now)
                 else:
-                    over = ("expired", "its deadline passed before the worker could start it") if past_deadline(task, now) else None
+                    over = ("expired", "its deadline passed before Muse could start it") if past_deadline(task, now) else None
                 if over:
                     end(root, place, task_id, *over)
             except (Refused, OSError):
@@ -170,7 +164,7 @@ def waiting(root):
 
 
 def next_run(root, now):
-    """The task to wake the agent for, with the wake's number, or (None, why there is none). One task at a time."""
+    """The task to wake Muse for, with the wake's number, or (None, why there is none). One task at a time."""
     root = Path(root)
     settle(root, now)
     for task_id in task_folders(root / "claimed"):
@@ -178,7 +172,7 @@ def next_run(root, now):
         if runs.working(now) or runs.starting(now):
             return None, "a task is being worked on"
         if runs.resting(now):
-            return None, f"no agent has answered the last {runs.unanswered} wakes: the next one waits"
+            return None, f"the last {runs.unanswered} wakes were not answered: the next one waits"
         break
     else:
         ids = waiting(root)
@@ -191,16 +185,15 @@ def next_run(root, now):
 
 
 def start(task, number):
-    """An agent answers its wake. Returns (the run's number, the time at which Muse may stop the run): the agent may have
-    been running for a minute before it asked.
+    """A run answers its wake. Returns (the run's number, the time at which Muse may stop it): it may have been going for
+    a minute before it asked.
 
-    `number` is the wake's own. Muse can take minutes to start an agent, and a second one may have been woken by then. So
-    the first of them to ask gets the run, and any other is refused. The same agent may ask again, for an answer that was
-    lost.
+    `number` is the wake's own. Muse can take minutes to start a run, and a second one may have been woken by then. So the
+    first of them to ask gets the task, and any other is refused. The same one may ask again, for an answer that was lost.
     """
     runs = Runs(task)
     if number not in runs.open_to:
-        raise Refused("another agent has this task: end your run")
+        raise Refused("another run has this task: end yours")
     if runs.unanswered:
         note(task, f"started {number}")
         runs = Runs(task)

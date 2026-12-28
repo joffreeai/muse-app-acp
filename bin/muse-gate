@@ -1,10 +1,9 @@
 #!/usr/bin/python3
-"""muse-gate <worker>: the forced command of a worker's SSH key.
+"""muse-gate <account>: all that Muse's SSH key can start on this computer.
 
-sshd starts it with the worker's name, and puts the command the worker sent in $SSH_ORIGINAL_COMMAND. It runs one of six
-verbs inside that worker's own queue folder, or refuses. A key that opens a shell gives the verb's words after the name.
-`muse_pool/gate.py` says what each verb does, and `docs/workers.md` says how the key line is built (`muse-task
-init`). Python 3.9 standard library only.
+sshd starts it with the account's name, and puts the command that Muse sent in $SSH_ORIGINAL_COMMAND. It runs one of six
+verbs inside that account's own folder, or refuses. A key that opens a shell gives the verb's words after the name.
+`muse_acp/gate.py` says what each verb does, and `muse-acp setup` prints the key's line. Python 3.9 standard library only.
 """
 import os
 import sys
@@ -12,7 +11,7 @@ import sys
 # The package sits beside bin/. sshd gives a forced command a minimal environment, so nothing else is assumed.
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir))
 
-from muse_pool import gate  # noqa: E402
+from muse_acp import gate  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(gate.main(sys.argv[1:]))

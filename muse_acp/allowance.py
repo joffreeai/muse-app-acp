@@ -1,6 +1,6 @@
-"""The allowance that a worker's account has left, read from what `subscription-status status` prints.
+"""The allowance that a Muse account has left, read from what `subscription-status status` prints on Muse's computer.
 
-A worker's hook sends that text each time it asks for work, and `muse-gate watch` keeps what it says in the worker's
+Muse's hook sends that text each time it asks for work, and `muse-gate watch` keeps what it says in the account's
 `status.json` (`parse_text`). A made-up sample, in the form the command prints:
 
     The user does not have a subscription.

@@ -216,8 +216,12 @@ def newest(account, count):
 
 
 def first_words(path):
+    """The line of a task that says best what it is. T3 Code puts a line of its own before what an agent wrote."""
     text = (read_text(path, config.MAX_TEXT + 4096) or "").partition("\n---\n")[2].strip()
-    return clean(text.partition("\n")[0])
+    line, _, rest = text.partition("\n")
+    if line.startswith("[T3 Code: ") and rest.strip():
+        line = rest.strip().partition("\n")[0]
+    return clean(line)
 
 
 def new_id(now=None):

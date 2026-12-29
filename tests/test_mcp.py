@@ -506,6 +506,10 @@ class CancelAndStatusTests(McpCase):
         self.wake()
         self.assertTrue(self.client.ask("muse_status")[0].endswith(
             "\n\nIts newest tasks:\n- task-20260112-000000-aaaaaa: waiting. Make a film.\n- task-20260111-000000-aaaaaa: at work. Make a logo."))
+        for number, words in enumerate(("[T3 Code: an agent sent this message.]\n\nMake a map.\nIn green.", "[T3 Code: an agent sent this.]"), 3):
+            tasks.submit(self.muse, words, task_id=f"task-2026011{number}-000000-aaaaaa")
+        self.assertIn("\n- task-20260114-000000-aaaaaa: waiting. [T3 Code: an agent sent this.]"
+                      "\n- task-20260113-000000-aaaaaa: waiting. Make a map.\n", self.client.ask("muse_status")[0])
         self.report(weekly_used_percent=97, weekly_resets_at="2099-01-18T00:00:00Z")
         self.assertTrue(self.client.ask("muse_status")[0].startswith("Muse account muse-2 can't take a task now: 97% of its weekly allowance is "
                                                                     "used. It resets at 2099-01-18T00:00:00Z.\n"))

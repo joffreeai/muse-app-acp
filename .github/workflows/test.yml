@@ -40,10 +40,11 @@ jobs:
           python --version
           python -m unittest discover -s tests -p "test_*.py" -v
 
-  # One Mac for every Python: GitHub is often short of Macs, and cancels a job that gets none.
+  # One Mac for every Python, and an Intel one: GitHub is often short of the others, and cancels a job that gets none.
+  # The name has no image in it, because the branch's rule asks for this check by its name.
   test-macos:
-    name: macos-latest / every Python
-    runs-on: macos-latest
+    name: macOS / every Python
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

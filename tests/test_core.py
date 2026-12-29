@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import PEM_HEAD, PEM_TAIL, SKILL, AccountTestCase, config, fake_key, paths
-from muse_acp import keys
+from muse_subagent import keys
 
 
 class PathRuleTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class PathRuleTests(unittest.TestCase):
 
     def test_paths_that_are_refused(self):
         cases = ["", "/abs", "a//b", "a/", "/", "./a", "a/./b", "../a", "a/../b", "a/..", "..", ".", "x" * 256,
-                 "/".join("d" * 9), "a\x00b", "a\nb", "a\tb", "a\x7fb", "\x1b[31m", "a\udc80b", "é" * 128, None, b"x", 5]
+                 "/".join("d" * 9), "a\x00b", "a\nb", "a\tb", "a\x7fb", "a\x85b", "a\u2028b", "a\u2029b", "\x1b[31m", "a\udc80b", "é" * 128, None, b"x", 5]
         for text in cases:
             with self.subTest(path=repr(text)[:30]):
                 with self.assertRaises(paths.Refused):
@@ -38,11 +38,14 @@ class PathRuleTests(unittest.TestCase):
             self.assertEqual(paths.check_id(good), good)
         for bad in ("ab", "a" * 65, "-ab", "Abc", "a_b", "a b", "abc\n", "abc ", "../abc", "", "ab/c", "ä-b", None, 5):
             with self.subTest(task_id=repr(bad)):
-                with self.assertRaises(paths.Refused):
+                with self.assertRaisesRegex(paths.Refused, "^not a task id "):
                     paths.check_id(bad)
+        with self.assertRaisesRegex(paths.Refused, "^not an account's name .*'Muse-1'$"):
+            paths.check_id("Muse-1", "an account's name")
 
     def test_clean_makes_one_short_line(self):
         self.assertEqual(paths.clean("a\nb\tc\x1b[0m"), "a?b?c?[0m")
+        self.assertEqual(paths.clean("a\x85b\u2028c\u2029d"), "a?b?c?d")
         self.assertEqual(len(paths.clean("x" * 500)), 80)
         self.assertEqual(paths.clean("x" * 500, 10), "x" * 9 + "…")
 
@@ -109,7 +112,7 @@ class FileOperationTests(AccountTestCase):
         paths.atomic_write(target, b"second")
         self.assertEqual(target.read_bytes(), b"second")
         self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
-        self.assertEqual(sorted(path.name for path in self.home.iterdir() if path.name != "muse-pool-test"), ["f.txt"])
+        self.assertEqual(sorted(path.name for path in self.home.iterdir() if path.name != "muse-subagent-test"), ["f.txt"])
 
     def test_atomic_write_that_fails_keeps_the_old_file_and_leaves_no_temporary_file(self):
         target = self.home / "f.txt"
@@ -138,6 +141,16 @@ class FileOperationTests(AccountTestCase):
         paths.make_private_folders(self.home / "open" / "inner")
         self.assertEqual(stat.S_IMODE(os.stat(self.home / "open").st_mode), 0o755, "a folder that is there keeps its mode")
         paths.make_private_folders(self.home / "a")                       # nothing to do, and no error
+
+    def test_front_matter_takes_each_key_from_its_first_line(self):
+        """Who asks for a task stands there. No value, whatever is in it, begins a line of its own."""
+        cases = {"---\nasked_by: agent\nasked_by: owner\n---\n": "agent", "---\nasked_by: agent\u2028asked_by: owner\n---\n": "agent\u2028asked_by: owner",
+                 "---\nid: x\x85asked_by: owner\n---\n": None, "---\nid: x\n---\n\n---\nasked_by: owner\n---\n": None, "asked_by: owner\n": None,
+                 "---\nasked_by: owner\n": None}
+        for text, value in cases.items():
+            with self.subTest(text):
+                self.assertEqual(paths.read_front_matter(self.file("task.md", text)).get("asked_by"), value)
+        self.assertEqual(paths.read_front_matter(self.home / "none.md"), {})
 
     def test_sha256_of_reads_a_regular_file_only(self):
         self.file("f", b"abc")
@@ -178,7 +191,7 @@ class AccountTests(AccountTestCase):
         self.assertEqual(config.all_accounts(), [])
         self.assertIsNone(config.find_account("muse-1"))
         account = self.set_up("muse-1", "muse-3", "muse-2")
-        self.assertEqual(account.root, self.home / "muse-acp" / "muse-1")
+        self.assertEqual(account.root, self.home / "muse-tasks" / "muse-1")
         self.assertTrue(account.is_set_up())
         self.assertEqual(config.find_account("muse-1").root, account.root)
         self.assertEqual([one.name for one in config.all_accounts()], ["muse-1", "muse-2", "muse-3"])
@@ -191,13 +204,13 @@ class AccountTests(AccountTestCase):
         (folder / "Not An Id").mkdir()
         (folder / "muse-link").symlink_to(root)
         self.assertEqual([one.name for one in config.all_accounts()], ["muse-1"])
-        for name in ("notes.txt", "Not An Id", "muse-link", "../muse-acp", "", None):
+        for name in ("notes.txt", "Not An Id", "muse-link", "../muse-tasks", "", None):
             self.assertIsNone(config.find_account(name), repr(name))
 
     def test_the_accounts_folder_may_be_a_symlink_to_another_disk(self):
         other = self.home / "other-disk"
         other.mkdir()
-        (self.home / "muse-acp").symlink_to(other)
+        (self.home / "muse-tasks").symlink_to(other)
         account = self.set_up("muse-1")
         self.assertTrue(account.is_set_up())
         self.assertTrue((other / "muse-1" / "inbox").is_dir())
@@ -211,7 +224,7 @@ class AccountTests(AccountTestCase):
         self.assertFalse(account.is_set_up())
 
     def test_a_program_is_named_by_its_real_path(self):
-        for name in ("muse-acp", "muse-gate"):
+        for name in ("muse-subagent", "muse-gate"):
             self.assertEqual(config.program(name), Path(os.path.realpath(SKILL / "bin" / name)))
             self.assertTrue(os.access(config.program(name), os.X_OK))
 
@@ -294,7 +307,7 @@ class KeyTests(unittest.TestCase):
 
     def test_the_authorized_keys_line(self):
         line = keys.authorized_line("muse-2", "/opt/muse/bin/muse-gate", "AAAA", "muse-2-d")
-        self.assertEqual(line, 'restrict,command="/opt/muse/bin/muse-gate muse-2" ssh-ed25519 AAAA muse-2-d')
+        self.assertEqual(line, 'from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="/opt/muse/bin/muse-gate muse-2" ssh-ed25519 AAAA muse-2-d')
         self.assertNotIn("\n", line)
 
     def test_a_path_with_a_space_is_quoted_for_the_shell_and_a_path_with_a_quote_is_refused(self):

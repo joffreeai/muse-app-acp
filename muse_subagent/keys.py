@@ -1,6 +1,6 @@
 """Muse's public key, checked, and the line the owner adds to `~/.ssh/authorized_keys` for it.
 
-Nothing here reads or writes `~/.ssh`: `muse-acp setup` prints the line, and the owner adds it. The key comes in as text
+Nothing here reads or writes `~/.ssh`: `muse-subagent setup` prints the line, and the owner adds it. The key comes in as text
 (the `.pub` file that Muse shows); it is never echoed back in a message, and a private key is refused.
 
 Python 3.9 standard library only.
@@ -18,6 +18,7 @@ BLOB_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"      # the key type
 BLOB_LENGTH = len(BLOB_PREFIX) + 32
 MAX_KEY_INPUT = 8192
 COMMENT_RE = re.compile(r"[A-Za-z0-9._@-]{1,100}")
+TAILSCALE = "100.64.0.0/10,fd7a:115c:a1e0::/48"                  # the addresses of every device in a Tailscale network
 
 
 def parse_public_key(text, account, today):
@@ -56,10 +57,10 @@ def fingerprint(blob):
 def authorized_line(account, gate_path, key, comment):
     """The line for `~/.ssh/authorized_keys`: this key can run the gate for this account, and nothing else.
 
-    `restrict` turns off the shell's extras (no pty, no forwarding, no agent, no X11, no rc file), and `command=` makes
-    sshd run only the gate, whatever the key's owner asks for.
+    `from=` lets it in from Tailscale's addresses only. `restrict` turns off the shell's extras (no pty, no forwarding, no
+    agent, no X11, no rc file), and `command=` makes sshd run only the gate, whatever the key's owner asks for.
     """
     command = shlex.quote(str(gate_path)) + " " + account
     if '"' in command or "\\" in command or any(ord(char) < 32 or ord(char) == 127 for char in command):
         raise Refused("the gate's path has a character that cannot go inside an authorized_keys option")
-    return f'restrict,command="{command}" {KEY_TYPE} {key} {comment}'
+    return f'from="{TAILSCALE}",restrict,command="{command}" {KEY_TYPE} {key} {comment}'

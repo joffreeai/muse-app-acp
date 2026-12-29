@@ -29,7 +29,9 @@ def write(result, notes=()):
 def with_links(text, folder):
     """Muse's text, with links to the task's files that open on this computer, and the paths of the files that it shows: a
     picture, a sound or a film counts only when the text embeds it. A link that leads neither to one of them nor to the web
-    could open another file here, so it becomes text."""
+    could open another file here, so it becomes text, and so does what only looks like a link."""
+    if text.count("](") > links.LINKS_MAX:              # `links` reads no more of them, and no honest report has so many
+        return text.replace("](", "] ("), set()
     parts, done, shown = [], 0, set()
     inside = os.path.realpath(folder) + os.sep
     for one in links.every(text, folder, folder / "out"):
@@ -39,7 +41,7 @@ def with_links(text, folder):
             done = one.end
             if one.embedded or not is_media(path):
                 shown.add(path)
-        elif not WEB_RE.match(text[one.start:one.end]):
+        elif one.end is None or not WEB_RE.match(text[one.start:one.end]):
             parts.append(text[done:one.start - 1] + " ")
             done = one.start - 1
     return "".join(parts) + text[done:], shown

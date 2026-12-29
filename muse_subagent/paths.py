@@ -1,4 +1,4 @@
-"""The path rules and the safe file operations that `muse-gate` and `muse-acp` share.
+"""The path rules and the safe file operations that `muse-gate` and `muse-subagent` share.
 
 One set of rules, so that Muse can fetch every file that goes into a task, and every file that Muse sends back can be read
 here. Nothing here follows a symlink: a path is checked part by part with `lstat`, and a file is opened with `O_NOFOLLOW`.
@@ -11,28 +11,31 @@ import os
 import re
 import secrets
 import stat
+import unicodedata
 
 from . import config
 
 MAX_RELPATH = 255          # bytes, of the whole path
 MAX_DEPTH = 8              # levels, the file's name included
 CHUNK = 1 << 20
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")        # what could begin a new line, or hide in one
+UNSAFE_RE = re.compile(rf"{CONTROL_RE.pattern}|['\"`$\\]")       # Muse writes the files' names in its commands, between quotes
 
 
 class Refused(Exception):
     """The request breaks a rule, or names nothing there is. The reason goes to whoever asked."""
 
 
-def check_id(text):
-    """The task id, when it is one."""
+def check_id(text, what="a task id"):
+    """A task's id or an account's name, when it is one."""
     if not config.is_id(text):
-        raise Refused(f"not a task id (a-z, 0-9 and -, 3 to 64 characters, starting with a letter or digit): {clean(text)!r}")
+        raise Refused(f"not {what} (a-z, 0-9 and -, 3 to 64 characters, starting with a letter or digit): {clean(text)!r}")
     return text
 
 
 def clean(text, limit=80):
     """Text for a message or a log: one line, without control characters, not too long."""
-    text = "".join("?" if (ord(char) < 32 or ord(char) == 127) else char for char in str(text))
+    text = CONTROL_RE.sub("?", str(text))
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
@@ -50,7 +53,7 @@ def split_relpath(text):
         raise Refused("the path must be relative to the task's folder")
     if len(encoded) > MAX_RELPATH:
         raise Refused(f"a path is at most {MAX_RELPATH} bytes")
-    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+    if CONTROL_RE.search(text):
         raise Refused("a control character in the path")
     parts = text.split("/")
     if len(parts) > MAX_DEPTH:
@@ -59,6 +62,11 @@ def split_relpath(text):
         if part in ("", ".", ".."):
             raise Refused("a path has no empty part, no . and no ..")
     return parts
+
+
+def one_name(text):
+    """A file's name as a disk may see it: on a Mac, `Logo.png` and `logo.png` are one file."""
+    return unicodedata.normalize("NFC", text).casefold()
 
 
 def lstat_of(path, what):
@@ -119,13 +127,14 @@ def read_text(path, limit):
 
 
 def read_front_matter(path, limit=8192):
-    """{key: value} from the `key: value` lines between the first two `---` lines of a file. {} when there are none."""
+    """{key: value} from the `key: value` lines between the first two `---` lines of a file. {} when there are none. A key's
+    first line counts."""
     try:
         with open_regular(path, "file") as stream:
             text = stream.read(limit).decode("utf-8", "replace")
     except (Refused, OSError):
         return {}
-    lines = text.splitlines()
+    lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
         return {}
     found = {}
@@ -134,7 +143,7 @@ def read_front_matter(path, limit=8192):
             return found
         match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*)", line)
         if match:
-            found[match.group(1)] = match.group(2).strip().strip("\"'")
+            found.setdefault(match.group(1), match.group(2).strip().strip("\"'"))
     return {}
 
 

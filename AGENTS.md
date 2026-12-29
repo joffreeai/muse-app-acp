@@ -1,6 +1,6 @@
 # Rules for changing this repository
 
-They apply to everyone, person or agent, who changes `muse-app-acp`.
+They apply to everyone, person or agent, who changes `muse-subagent`.
 
 ## Pull requests and tests
 
@@ -19,17 +19,18 @@ They apply to everyone, person or agent, who changes `muse-app-acp`.
 - Match ids with `fullmatch`, never with `$`, which lets a newline through.
 - `muse-side/hook.sh` runs on bash 3.2 and needs no `jq`.
 - A text from a client or from Muse can be long, and can be anything: no pattern may run over all of it in more than one pass.
+- The MCP server and the ACP agent share what they can: `muse_subagent/jsonrpc.py`, `muse_subagent/follow.py` and `muse_subagent/report.py`. No SDK is used: the official one needs a newer Python and an install, and this program runs with neither.
 
 ## The security boundary
 
-- `bin/muse-gate`, `muse_acp/gate.py`, `muse_acp/runs.py`, `muse_acp/paths.py` and `muse_acp/keys.py` decide what Muse can do on the computer. `allowed` in `muse_acp/prompt.py` decides which files go to Muse. A change to one of them comes with a test that fails without the change.
+- `bin/muse-gate`, `muse_subagent/gate.py`, `muse_subagent/runs.py`, `muse_subagent/paths.py` and `muse_subagent/keys.py` decide what Muse can do on the computer. `allowed` in `muse_subagent/prompt.py` decides which files go to Muse. `typed_by_the_user` in `muse_subagent/t3.py` decides whether Muse hears that its owner asks: in any doubt, it does not. A change to one of them comes with a test that fails without the change.
 - `docs/security.md` stays true.
 - A refusal of the gate never names a folder of the computer, and its log never holds a file's contents.
 - A change to `muse-side/charter.md`, `muse-side/hook.sh` or `muse-side/gate` reaches no account by itself: they are installed on Muse's computer. Say so in the pull request.
 
 ## Texts
 
-- Keep them true. A new command, verb, status or limit goes into `SKILL.md` or the file in `docs/` in the same pull request. `tests/test_docs.py` checks the names and the numbers.
+- Keep them true. A new command, tool, verb, status or limit goes into `SKILL.md` or the file in `docs/` in the same pull request. `tests/test_docs.py` checks the names and the numbers.
 - Nothing personal in any file: no home folder's path, name, email address, tailnet address, fingerprint, issue key or thread id. `tests/test_docs.py` looks for them in every file. For private words of your own, put one regular expression a line in `tests/denylist.private.txt`, which git ignores.
 - Samples and tests are made up: no real output of a Muse account, no real task id.
 - Give a section number of Muse's terms only after you read it in the current ones.

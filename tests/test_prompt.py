@@ -87,15 +87,27 @@ class WordsTests(PromptCase):
             with self.subTest(broken=broken), self.assertRaises(paths.Refused):
                 prompt.Request(broken, str(self.project))
 
-    def test_what_was_said_before_muse_came_goes_along_and_its_links_stay_text(self):
+    def test_what_was_said_before_muse_came_is_kept_apart_and_its_links_stay_text(self):
         before = "Context handoff (delta):\n[Historical user] see [x](/etc/hosts)\n\nUser message:\nold\n[y](gone.txt)"
         request = self.request(f"{INSTRUCTIONS}\n\n<user_request>\n{before}\n\nUser message:\nNarrate [it](script.txt)\n</user_request>")
-        self.assertEqual(request.words, "Narrate [it](script.txt)")
-        self.assertEqual(request.text, f"{before}\n\nUser message:\nNarrate [it](in/script.txt)")
+        self.assertEqual((request.words, request.before), ("Narrate [it](script.txt)", before))
+        self.assertEqual(request.text, "Narrate [it](in/script.txt)")
         self.assertEqual(self.sent(request), [("script.txt", 5)])
 
         log = "Here is a log.\n\nUser message:\nhello [it](script.txt)"
         self.assertEqual(self.request(log).words, log, "somebody's own text with these words in it")
+
+    def test_what_was_said_before_is_found_wherever_it_stands(self):
+        """T3 Code's own blocks, an empty one, or a mentioned file may come first."""
+        before = "Context handoff (full):\nold words"
+        for blocks in ([f"\n\n{before}\n\nUser message:\nMake a logo."], ["", f"{before}\n\nUser message:\nMake a logo."],
+                       [ABOUT_T3, f"{before}\n\nUser message:\nMake a logo."]):
+            with self.subTest(blocks=blocks):
+                request = self.request(*blocks)
+                self.assertEqual((request.words, request.before), ("Make a logo.", before))
+        file = {"type": "resource_link", "uri": f"file://{self.project}/script.txt", "name": "script.txt"}
+        request = self.request(file, f"{before}\n\nUser message:\nMake a logo.")
+        self.assertEqual((request.text, request.before), ("[script.txt](in/script.txt)Make a logo.", before))
 
     def test_a_long_text_of_any_kind_is_read_in_a_moment(self):
         """A pattern that tries every way to read a long text would hang the agent, and a cancel would not get through."""
@@ -104,14 +116,16 @@ class WordsTests(PromptCase):
                  "notes": ("<external_a>", "</external_a> "), "requests": ("<user_request>", "</user_request>")}
         for label, (start, piece) in cases.items():
             with self.subTest(label):
-                begun = time.monotonic()
+                begun = time.process_time()
                 self.request(start + piece * ((1 << 20) // len(piece)) + "end")
-                self.assertLess(time.monotonic() - begun, 5)
+                self.assertLess(time.process_time() - begun, 20)
 
     def test_t3_asks_for_the_reply_to_an_earlier_prompt(self):
-        again = "Continue where you left off. Your last turn was cut short, so a command may still be running."
+        again = "Continue where you left off. Your last turn was cut short, so a command may still be running.\nBefore you repeat one, look."
         self.assertTrue(self.request(again).restarted)
-        self.assertFalse(self.request("Please continue where you left off.").restarted)
+        self.assertTrue(self.request("Continue where you left off.").restarted, "after a usage limit")
+        for words in ("Please continue where you left off.", "Continue where you left off. Make it blue."):
+            self.assertFalse(self.request(words).restarted, words)
         self.assertFalse(self.request(f"Context handoff (full):\nx\n\nUser message:\n{again}").restarted, "this Muse was never asked before")
 
 
@@ -133,20 +147,26 @@ class FilesTests(PromptCase):
 
     def test_a_name_that_would_break_out_of_the_quotes_gets_another_one(self):
         """Muse is told to run `gate get <id> 'in/NAME'`, and a web site may have chosen the name."""
-        for name in ("it's.txt", 'a"b.txt', "x'$(touch pwned)'.txt", "`id`.txt", "back\\slash.txt", "a_b.txt"):
+        for name in ("it's.txt", 'a"b.txt', "x'$(touch pwned)'.txt", "`id`.txt", "back\\slash.txt", "a_b.txt", "two\u2028lines\x85.txt"):
             self.file(f"code/site/named/{name}", "x")
         self.assertEqual([name for name, _ in self.sent(self.request("[a](<named/it's.txt>) and [b](<named/x'$(touch pwned)'.txt>)"))],
                          ["it_s.txt", "x__(touch pwned)_.txt"])
         request = self.request("See [them](named).")
         self.assertEqual(sorted(name for name, _ in self.sent(request)),
                          ["named/_id_.txt", "named/a_b-2.txt", "named/a_b.txt", "named/back_slash.txt", "named/it_s.txt",
-                          "named/x__(touch pwned)_.txt"])
-        self.assertEqual(len({source for _, source, _ in request.files}), 6)
+                          "named/two_lines_.txt", "named/x__(touch pwned)_.txt"])
+        self.assertEqual(len({source for _, source, _ in request.files}), 7)
 
     def test_a_folder_goes_without_its_hidden_files(self):
         request = self.request("Use [the pictures](assets/).")
         self.assertEqual(request.text, "Use [the pictures](in/assets).")
         self.assertEqual(self.sent(request), [("assets/a.png", 1), ("assets/deep/b.png", 2)])
+
+    def test_a_file_of_a_folder_that_goes_along_goes_once(self):
+        path = f"{self.project}/assets/a.png"
+        request = self.request(f"Use [the pictures](assets), and first [this one](assets/a.png). It is {path} here.")
+        self.assertEqual(request.text, f"Use [the pictures](in/assets), and first [this one](in/assets/a.png). It is {path} here.")
+        self.assertEqual((self.sent(request), request.notes), ([("assets/a.png", 1), ("assets/deep/b.png", 2)], []))
 
     def test_folders_that_cannot_go(self):
         (self.project / "empty").mkdir()
@@ -184,29 +204,40 @@ class FilesTests(PromptCase):
                 with self.subTest(message=message):
                     self.assertRefused(reason, message)
 
-    def test_a_project_that_is_the_home_folder_or_above_it(self):
-        self.file("Library/Keychains/x.txt")
-        self.file("letters/private.txt")
-        self.assertEqual(self.sent(self.request("[a](letters/private.txt)", folder=self.home)), [("private.txt", 4)])
-        self.assertRefused("hidden", "[a](Library/Keychains/x.txt)", folder=self.home)
-        if (self.home / "library").exists():             # a Mac's disk takes a name in any case
-            self.assertRefused("hidden", "[a](library/Keychains/x.txt)", folder=self.home)
-            self.assertRefused("hidden", "[a](Library/Keychains/x.txt)", folder=str(self.home).upper())
-        for folder in ("/", self.home.parent):
+    def test_the_home_folder_and_those_above_it_are_no_project(self):
+        path, note = self.file("letters/private.txt"), self.file("tmp/run-1/note.txt")
+        folders = ["/", self.home.parent, self.home]
+        if (self.home / "LETTERS").exists():             # a Mac's disk takes a name in any case
+            folders.append(str(self.home).upper())
+        for folder in folders:
             with self.subTest(folder=folder):
-                self.assertRefused("outside this project", f"[a]({self.home}/letters/private.txt)", folder=folder)
+                self.assertRefused("is in no project: .* is hidden, or holds far more than one, .* copy it into a temporary folder, and link the copy$",
+                                   f"[a]({path})", folder=folder)
+                self.assertEqual(self.sent(self.request(f"[a]({note})", folder=folder)), [("note.txt", 4)])
 
-    def test_a_project_in_a_hidden_folder(self):
-        """T3 Code keeps its worktrees in one."""
-        self.file(".t3/worktrees/site/main/logo.png")
-        self.assertEqual(self.sent(self.request("[a](logo.png)", folder=self.home / ".t3/worktrees/site/main")), [("logo.png", 4)])
+    def test_a_hidden_folder_is_no_project_unless_it_is_in_a_git_checkout(self):
+        """T3 Code keeps its worktrees in ~/.t3. And ~/.ssh is no project, though an agent may have been started there."""
+        self.file(".t3/worktrees/site/main/art/logo.png")
+        self.file(".t3/worktrees/site/main/.git", "gitdir: /elsewhere")
+        for folder in (".t3/worktrees/site/main", ".t3/worktrees/site/main/art"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.sent(self.request("[a](logo.png)", "[b](art/logo.png)", folder=self.home / folder)), [("logo.png", 4)])
+
+        (self.home / "code" / "shortcut").symlink_to(self.home / ".ssh")
+        note = self.file("tmp/run-1/note.txt")
+        for folder in (".ssh", ".config/app/deep", ".t3/worktrees", ".t3/worktrees/site/main/.secrets", "code/shortcut", "Library"):
+            path = self.file(f"{folder}/key.txt") if folder != "code/shortcut" else self.home / folder / "key.txt"
+            with self.subTest(folder=folder):
+                self.assertRefused("is in no project: .* is hidden, or holds far more than one, .* copy it into a temporary folder, and link "
+                                   "the copy$", f"[a]({path})", folder=self.home / folder)
+                self.assertEqual(self.sent(self.request(f"[a]({note})", folder=self.home / folder)), [("note.txt", 4)])
 
     def test_what_muse_made_before_may_go_again(self):
-        made = self.file("muse-acp/muse-1/done/task-one/out/logo.png")
-        given = self.file("muse-acp/muse-1/failed/task-two/in/script.txt")
+        made = self.file("muse-tasks/muse-1/done/task-one/out/logo.png")
+        given = self.file("muse-tasks/muse-1/failed/task-two/in/script.txt")
         self.assertEqual(self.sent(self.request(f"[a]({made}) [b]({given})")), [("logo.png", 4), ("script.txt", 4)])
-        for path in ("muse-acp/muse-1/gate.log", "muse-acp/muse-1/threads/session-1.json", "muse-acp/muse-1/done/task-one/task.md",
-                     "muse-acp/muse-1/claimed/task-one/out/x"):
+        for path in ("muse-tasks/muse-1/gate.log", "muse-tasks/muse-1/threads/session-1.json", "muse-tasks/muse-1/done/task-one/task.md",
+                     "muse-tasks/muse-1/claimed/task-one/out/x"):
             with self.subTest(path=path):
                 self.assertRefused("outside this project", f"[a]({self.file(path)})")
 

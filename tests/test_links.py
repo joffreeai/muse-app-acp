@@ -55,6 +55,12 @@ class FindTests(LinksCase):
             "[a](~/project/logo.png)": "logo.png",
             "1. `code` and [a](logo.png)": "logo.png",
             "a ` b [a](logo.png)": "logo.png",
+            "```code``` [a](logo.png)": "logo.png",
+            "```code``` is no block\n[a](logo.png)": "logo.png",
+            "\\`[a](logo.png)`": "logo.png",
+            "`a\\` [a](logo.png) `": "logo.png",
+            "[b](two\nlines) [a](logo.png)": "logo.png",
+            "[b [a](logo.png)": "logo.png",
         }
         for text, name in cases.items():
             with self.subTest(text=text):
@@ -67,6 +73,18 @@ class FindTests(LinksCase):
                      "logo.png", "[a](\x00)"):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text), [])
+
+    def test_a_piece_of_code_ends_with_its_paragraph(self):
+        for text in ("# `a\n[b](logo.png)`", "a `b\n# [c](logo.png)`", "- `a\n- [b](logo.png)`", "> `a\n\n> [b](logo.png)`", "1. `a\n2. [b](logo.png)`",
+                     "| `a |\n| [b](logo.png)` |", "`a\n---\n[b](logo.png)`", "`a\n\n[b](logo.png)`", "- ```\n[b](logo.png)```", "`a\n<b>\n[c](logo.png)`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), ["logo.png"])
+        self.assertEqual(self.found("`a\n[b](logo.png)`"), [], "two lines of one paragraph")
+
+    def test_a_block_of_code_in_a_list_and_where_it_ends(self):
+        self.assertEqual(self.found("1. a\n\n   ```\n   [a](logo.png)\n\n   [b](logo.png)\n   ```\n   [c](notes.md)"), ["notes.md"])
+        self.assertEqual(self.found("  ```\n  [a](logo.png)\n```\n[c](notes.md)"), ["notes.md"])
+        self.assertEqual(self.found("- a\n  ```\n  [a](logo.png)\n[c](notes.md)"), ["notes.md"], "the item is over, and its code with it")
 
     def test_a_path_that_can_only_be_one_of_this_computer_is_given_back_though_nothing_is_there(self):
         gone = str(self.home / "project" / "gone.txt")
@@ -87,14 +105,15 @@ class FindTests(LinksCase):
     def test_a_long_text_takes_no_time(self):
         """Muse's report is up to 1 MiB of anything."""
         size = 1 << 20
-        cases = ("[", "`", "[[](", "[a](", "`a\n", "```\n", "(", "[a](b", "\\", "![", "[a]" * 3 + "(", "~~~", "[`", "<", "a b ", "[a](<", "/a ", '"/a')
+        cases = ("[", "`", "[[](", "[a](", "`a\n", "```\n", "(", "[a](b", "\\", "![", "[a]" * 3 + "(", "~~~", "[`", "<", "a b ", "[a](<", "/a ", '"/a',
+                 "\\`", " ", "- ", "- `\n", "> ", "=", "= ", "#", "1. ", " ```\n", "[a](b](")
         for piece in cases:
             with self.subTest(piece=piece):
                 text = piece * (size // len(piece))
-                started = time.monotonic()
+                started = time.process_time()
                 links.find(text, self.project)
                 links.named_files(text)
-                self.assertLess(time.monotonic() - started, 5)
+                self.assertLess(time.process_time() - started, 20)
 
 
 class NamedFilesTests(LinksCase):

@@ -12,7 +12,7 @@ fi
 
 allowance="$(timeout 20 subscription-status status 2>/dev/null)"
 # Exit code 0 means that the whole answer came. A connection that breaks gives another code.
-answer="$(timeout 120 "$HOME/workspace/muse-pool/gate" watch 2>/dev/null <<< "$allowance")" || answer=""
+answer="$(timeout 120 "$HOME/workspace/muse-subagent/gate" watch 2>/dev/null <<< "$allowance")" || answer=""
 
 case "$answer" in
   "wake: "?*)   wake "${answer#wake: }" '{}' ;;

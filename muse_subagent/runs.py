@@ -7,7 +7,7 @@ owner's computer. Muse's hook only asks (`muse-gate watch`), and wakes Muse when
 A task in claimed/ has a file `runs`: a line `<time> woken` for each wake, and a line `<time> started <number>` when a run
 answers one with `muse-gate claim`. The number says which wake it answers.
 
-The gate and several `muse-acp` can be at work on one queue. So whoever reads how a task stands and then changes it, does
+The gate and several `muse-subagent` can be at work on one queue. So whoever reads how a task stands and then changes it, does
 both while it holds the queue's lock (`locked`).
 
 Python 3.9 standard library only. Tests: tests/test_runs.py.
@@ -166,8 +166,9 @@ def waiting(root):
     return [task_id for _, task_id in sorted(found)]
 
 
-def next_run(root, now):
-    """The task to wake Muse for, with the wake's number, or (None, why there is none). One task at a time."""
+def next_run(root, now, used_up=False):
+    """The task to wake Muse for, with the wake's number, or (None, why there is none). One task at a time. When the weekly
+    allowance is `used_up`, no other task begins, and the one that has begun goes on."""
     root = Path(root)
     settle(root, now)
     for task_id in task_folders(root / "claimed"):
@@ -181,6 +182,8 @@ def next_run(root, now):
         ids = waiting(root)
         if not ids:
             return None, "no task is waiting"
+        if used_up:
+            return None, "the weekly allowance is used up, so the next task waits"
         task_id = ids[0]
         os.rename(root / "inbox" / task_id, root / "claimed" / task_id)
     note(root / "claimed" / task_id, "woken")

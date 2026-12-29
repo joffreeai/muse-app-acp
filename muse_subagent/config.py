@@ -1,6 +1,6 @@
 """The Muse accounts of this computer, and the names and limits that every part shares.
 
-An account is a folder, `~/muse-acp/<account>/`, and there is no settings file: `muse-acp setup <account>` makes the
+An account is a folder, `~/muse-tasks/<account>/`, and there is no settings file: `muse-subagent setup <account>` makes the
 folder, and an account that has one is set up. The folder holds the account's tasks. A task is a folder there: `task.md`
 and the input files in `in/`.
 
@@ -73,7 +73,7 @@ def program(name):
 # --- the accounts
 
 def accounts_folder():
-    return Path.home() / "muse-acp"
+    return Path.home() / "muse-tasks"
 
 
 class Account:

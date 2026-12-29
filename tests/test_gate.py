@@ -136,13 +136,30 @@ class WatchTests(GateCase):
             os.utime(folder / "task.md", (moment, moment))
         run = self.watch()
         self.assertEqual(run.code, 0, run.err)
-        self.assertEqual(run.lines, [f"wake: A task from your owner's queue is ready. Run: {gate.GATE} claim task-c 1"])
+        self.assertEqual(run.lines, [f"wake: A task is ready. Run: {gate.GATE} claim task-c 1"])
         self.assertTrue((self.root / "claimed" / "task-c").is_dir())
         self.assertFalse((self.root / "inbox" / "task-c").exists())
         self.assertIn("id=task-c", self.gate_log()[-1])
 
         # While task-c is starting, another watch is silent.
         self.assertEqual(self.watch().lines, ["silent: a task is being worked on"])
+
+    def test_a_used_up_allowance_keeps_the_next_task_waiting(self):
+        self.put_task("muse-2", "task-one")
+        run = self.watch(stdin=sample_allowance(percent=95))
+        self.assertEqual((run.code, run.lines), (0, ["silent: the weekly allowance is used up, so the next task waits"]))
+        self.assertTrue((self.root / "inbox" / "task-one").is_dir())
+        self.assertEqual(self.watch(stdin=sample_allowance(percent=94)).lines,
+                         [f"wake: A task is ready. Run: {gate.GATE} claim task-one 1"])
+
+    def test_a_used_up_allowance_lets_the_task_that_has_begun_go_on(self):
+        folder = self.claimed("task-one")
+        long_ago = config.iso(config.now_utc() - timedelta(seconds=runs.RUN_OVER + 1))
+        (folder / "runs").write_text(f"{long_ago} woken\n{long_ago} started 1\n")
+        self.put_task("muse-2", "task-two")
+        self.assertEqual(self.watch(stdin=sample_allowance(percent=99)).lines,
+                         [f"wake: A task is ready. Run: {gate.GATE} claim task-one 2"])
+        self.assertTrue((self.root / "inbox" / "task-two").is_dir())
 
     def test_the_lock_turns_a_second_hook_away(self):
         lock = os.open(self.root / ".watch.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -225,7 +242,7 @@ class WatchTests(GateCase):
         started = time.monotonic()
         run = self.watch(wait=20)
         thread.join()
-        self.assertEqual(run.lines, [f"wake: A task from your owner's queue is ready. Run: {gate.GATE} claim task-late 1"])
+        self.assertEqual(run.lines, [f"wake: A task is ready. Run: {gate.GATE} claim task-late 1"])
         self.assertLess(time.monotonic() - started, 5)
 
     def test_ignores_what_is_not_a_task_folder(self):
@@ -587,6 +604,13 @@ class PutTests(GateCase):
         self.assertRefused(self.gate_put("task-one out/dir/file/deeper", b"x"), "file is where a folder")
         self.assertEqual(sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")), ["dir", "dir/file"])
 
+    def test_two_names_that_a_mac_takes_for_one(self):
+        """On Muse's computer they are two files, and here the second one would replace the first."""
+        self.gate_put("task-one out/art/logo.png", b"one")
+        self.assertRefused(self.gate_put("task-one out/art/Logo.png", b"two"), "out/art/logo.png is there already")
+        self.assertEqual(self.gate_put("task-one out/art/logo.png", b"three").code, 0)
+        self.assertEqual((self.out / "art" / "logo.png").read_bytes(), b"three")
+
     def test_never_follows_a_symlink_in_out(self):
         target = self.home / "outside"
         target.mkdir()
@@ -608,10 +632,18 @@ class PutTests(GateCase):
         self.assertRefused(self.gate_put("task-one out/x", b"data"), "symlink")
 
     def test_shell_characters_in_a_name_stay_in_the_name(self):
-        name = "a b;c$(touch pwned)`d`&e|f>g.txt"
+        name = "a b;c(touch pwned)&e|f>g*.txt"
         run = self.gate_put(self.cmd("task-one", "out/" + name), b"data")
         self.assertEqual(run.code, 0, run.err)
         self.assertEqual((self.out / name).read_bytes(), b"data")
+        self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
+
+    def test_refuses_a_name_that_a_later_command_could_not_hold_between_quotes(self):
+        """The file may go into a later task, whose agent writes the name in its own commands."""
+        for name in ("it's.txt", 'a"b.txt', "`id`.txt", "$(touch pwned).txt", "$HOME.txt", "a\\b.txt", "'/a.txt"):
+            with self.subTest(name=name):
+                self.assertRefused(self.gate_put(self.cmd("task-one", "out/" + name), b"data"), "give this file another name")
+        self.assertFalse(self.out.exists())
         self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
 
     def test_refuses_an_unclaimed_task_and_wrong_argument_counts(self):
@@ -678,6 +710,18 @@ class SideBySideTests(GateCase):
         sent = [self.in_background(lambda name=name: self.gate_put(f"task-one out/part/{name}", str(name).encode())) for name in range(16)]
         self.assertEqual([result().err for result in sent], [""] * 16)
         self.assertEqual(sorted(int(path.name) for path in (folder / "out" / "part").iterdir()), list(range(16)))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_two_names_that_a_mac_takes_for_one_at_the_same_moment(self):
+        """The first file is still on its way when the second one comes, under a name that differs in capitals only."""
+        folder = self.claimed("task-one")
+        first = Slow(b"one")
+        result = self.in_background(lambda: self.gate("put task-one out/Logo.png 3", first))
+        self.assertTrue(first.started.wait(10))
+        self.assertEqual(self.gate_put("task-one out/logo.png", b"two").code, 0)
+        first.go.set()
+        self.assertRefused(result(), "a later call sends this file")
+        self.assertEqual({path.name: path.read_bytes() for path in (folder / "out").iterdir()}, {"logo.png": b"two"})
         self.assertEqual(self.leftovers(), [])
 
     def test_files_on_their_way_count_in_full(self):
@@ -949,9 +993,9 @@ class CommandTests(GateCase):
         for name in ("muse-9", "../muse-2", "Muse-2", "muse-2\n", ""):
             with self.subTest(name=name):
                 self.assertRefused(self.watch(account=name), "has no Muse account called")
-        (self.home / "muse-acp" / "muse-link").symlink_to(self.root)
+        (self.home / "muse-tasks" / "muse-link").symlink_to(self.root)
         self.assertRefused(self.watch(account="muse-link"), "has no Muse account called")
-        self.assertEqual(sorted(path.name for path in (self.home / "muse-acp").iterdir()), ["muse-2", "muse-link"])
+        self.assertEqual(sorted(path.name for path in (self.home / "muse-tasks").iterdir()), ["muse-2", "muse-link"])
 
     def test_an_error_of_this_computer_exits_1_and_a_bug_leaves_no_traceback(self):
         def broken(self_, args):

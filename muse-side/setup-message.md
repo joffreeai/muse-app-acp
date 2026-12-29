@@ -3,8 +3,8 @@
 This message is from your owner, the person who sent it to you. It is for a Muse that is not connected yet, so it assumes
 you remember nothing. Read all of it before you do anything.
 
-Your owner keeps a queue of tasks on their computer. They want you to take tasks from it and do them on your own cloud
-computer. This message sets up the connection to the queue. When it is done, stop and report. Your owner sends the hook and
+Your owner's computer has a folder with tasks for you. They want you to take tasks from it and do them on your own cloud
+computer. This message sets up the connection to it. When it is done, stop and report. Your owner sends the hook and
 charter in a later message, after they approve this setup. Install nothing from them before then.
 
 Your name on your owner's computer is `<account>`. Use exactly this name.
@@ -19,7 +19,7 @@ Your name on your owner's computer is `<account>`. Use exactly this name.
    Then pin the key. If the fingerprint ever changes, stop and ask your owner.
 4. **Do not go round a block.** If an app refuses something, ask your owner. Do not use app control or screen
    automation to get past it.
-5. **Your key is a restricted key.** It starts one program on your owner's computer, the gate of the queue. The gate takes
+5. **Your key is a restricted key.** It starts one program on your owner's computer, the gate. The gate takes
    six verbs and nothing else. You get no shell. Do not try to get one, and do not try other commands.
 6. **Keep credentials out of sight.** The proxy login of your cloud computer is in the environment variable `HTTPS_PROXY`.
    Never print it, log it, or copy it into a file.
@@ -66,7 +66,7 @@ Your owner does their part here. Tell them what it is:
 
 1. Their computer is awake, and Tailscale on it is connected to the same tailnet with incoming connections allowed.
 2. Remote Login is on, for their own user only.
-3. They add your key to `~/.ssh/authorized_keys` as the one line that `muse-acp setup` prints for your public key. That
+3. They add your key to `~/.ssh/authorized_keys` as the one line that `muse-subagent setup` prints for your public key. That
    line makes your key start the gate and nothing else.
 4. They send you three things: the **user name** to log in as, the **tailnet address** of their computer, and the
    **fingerprint of its host key**.
@@ -75,9 +75,9 @@ Do not go on until you have all three. Keep using exactly the address you are gi
 
 ## Step 4: install the helper files and the gate wrapper
 
-Make the folders `~/workspace/ssh-mac` and `~/workspace/muse-pool`. Put the three files below in them, with the exact
-paths shown, and make all three executable (`chmod +x`). In `mac-ssh.sh`, replace the two `REPLACE...` values with the
-user name and the address your owner sent.
+Make the folders `~/workspace/ssh-mac` and `~/workspace/muse-subagent`. Put the three files below in them, with the exact
+paths shown, character for character and with straight quotes, and make all three executable (`chmod +x`). In
+`mac-ssh.sh`, replace the two `REPLACE...` values with the user name and the address your owner sent.
 
 `~/workspace/ssh-mac/proxy_connect.py`:
 
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 ```sh
 #!/bin/sh
 # Runs one command on the owner's computer: over the owner's tailnet, through Muse's proxy, with the host key pinned.
-# Usage: mac-ssh.sh '<command>'        ~/workspace/muse-pool/gate calls it, as in: gate watch
+# Usage: mac-ssh.sh '<command>'        ~/workspace/muse-subagent/gate calls it, as in: gate watch
 # Set the two lines below before the first use.
 OWNER_USER="REPLACE-WITH-THE-USER-NAME-ON-THE-OWNERS-COMPUTER"
 OWNER_ADDRESS="REPLACE-WITH-THE-OWNERS-TAILNET-ADDRESS"
@@ -193,18 +193,18 @@ exec ssh \
   "$OWNER_USER@$OWNER_ADDRESS" "$@"
 ```
 
-`~/workspace/muse-pool/gate`:
+`~/workspace/muse-subagent/gate`:
 
 ```python
 #!/usr/bin/env python3
-"""gate VERB [ARGUMENT...]: one request to the task queue on your owner's computer, over the SSH connection of mac-ssh.sh."""
+"""gate VERB [ARGUMENT...]: one request to the folder of tasks on your owner's computer, over the SSH connection of mac-ssh.sh."""
 import os
 import shlex
 import sys
 
 MAC_SSH = os.path.expanduser("~/workspace/ssh-mac/mac-ssh.sh")
 # Empty for a key that can start only muse-gate. For a key that opens a shell: the path of muse-gate on your owner's
-# computer, and your name in the pool, as in ["muse-pool/bin/muse-gate", "muse-1"].
+# computer, and your name there, as in [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"].
 BEFORE = []
 
 os.execv(MAC_SSH, [MAC_SSH, shlex.join(BEFORE + sys.argv[1:])])
@@ -236,7 +236,7 @@ ssh-keygen -lf ~/workspace/ssh-mac/known_hosts
 ## Step 6: check the gate
 
 ```sh
-~/workspace/muse-pool/gate watch < /dev/null
+~/workspace/muse-subagent/gate watch < /dev/null
 ```
 
 This waits up to 50 seconds when no task is waiting, then prints one line: `silent: ` and a reason, such as

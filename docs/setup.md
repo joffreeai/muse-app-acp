@@ -109,7 +109,7 @@ Do this for each client that the user has: they can share one account. When you 
 claude mcp add --scope user muse-1 -- ~/.agents/skills/muse-subagent/bin/muse-subagent mcp muse-1 --wait 3600
 ```
 
-`claude mcp get muse-1` then says that it is connected. A session that is open already gets no new tools. If you are that session, the user closes you, and goes on with `claude --continue`.
+In a folder that Claude Code trusts, `claude mcp get muse-1` then says that it is connected. A session that is open already gets no new tools. If you are that session, the user closes you, and goes on with `claude --continue`.
 
 ### Codex
 

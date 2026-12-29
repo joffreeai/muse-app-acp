@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest import mock
 
-from support import AccountTestCase, report, tasks
+from support import AccountTestCase, links, report, tasks
 
 
 class ReportCase(AccountTestCase):
@@ -18,7 +18,7 @@ class ReportCase(AccountTestCase):
     def write(self, text, *files, status="done", notes=()):
         """The report on a task that ended with this text and these output files."""
         for name in files:
-            self.file(f"muse-acp/muse-2/done/task-one/out/{name}", "x" * 10)
+            self.file(f"muse-tasks/muse-2/done/task-one/out/{name}", "x" * 10)
         self.folder.mkdir(exist_ok=True)
         (self.folder / "result.md").write_text(text)
         (self.folder / "status").write_text(status)
@@ -66,12 +66,26 @@ class ReportTests(ReportCase):
         """Muse reads web pages, and its report may repeat what one of them wants you to open. And a link to a file that did
         not come would open the project's own file of that name."""
         self.file("private.txt")
-        self.file("muse-acp/muse-2/gate.log")
+        self.file("muse-tasks/muse-2/gate.log")
         for target in (f"{self.home}/private.txt", f"file://{self.home}/private.txt", "../../gate.log", "~/private.txt", "README.md",
                        "out/none.txt", "<out/no ne.txt>", "/etc/hosts", "vscode://file/etc/hosts", "//example.com/a", "javascript:x"):
             with self.subTest(target=target):
                 self.assertEqual(self.write(f"See [this]({target}), [a](out/a.txt) and ![that]({target}).", "a.txt"),
                                  f"See [this] ({target}), [a]({self.out('a.txt')}) and ![that] ({target}).")
+
+    def test_what_another_program_could_take_for_such_a_link_becomes_text_too(self):
+        """Programs read Markdown in their own ways. What can't be read as a link here is no reason to let it stand."""
+        for text in ("[a](\n/etc/hosts)", f"[{'a' * 1001}](/etc/hosts)", "[a](/etc/(((hosts))))", "[a](/etc/hosts", "[z [a](b](/etc/hosts))",
+                     "[z [a](https://example.com/ b](/etc/hosts))", "\\`[a](/etc/hosts)`", "```a``` [b](/etc/hosts)", "# `a\n[b](/etc/hosts)`"):
+            with self.subTest(text=text[:60]):
+                self.assertEqual(self.write(text), text.replace("](", "] ("))
+
+    def test_a_report_with_more_links_than_are_read(self):
+        with mock.patch.object(links, "LINKS_MAX", 2):
+            self.assertEqual(self.write("[a](/etc/hosts) [b](https://example.com) [c](/etc/hosts)", "a.txt"),
+                             f"[a] (/etc/hosts) [b] (https://example.com) [c] (/etc/hosts)\n\n- [a.txt]({self.out('a.txt')}) (10 bytes)")
+            self.assertEqual(self.write("[a](/etc/hosts) [b](https://example.com)"), "[a] (/etc/hosts) [b](https://example.com)\n\n"
+                             f"- [a.txt]({self.out('a.txt')}) (10 bytes)")
 
     def test_control_characters_go_and_other_characters_stay(self):
         self.assertEqual(self.write("a\x1b[31mred\x00\x07\r\nb\tc　d \U0001F469‍\U0001F4BB"),

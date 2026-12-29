@@ -16,8 +16,8 @@ import time
 from datetime import timedelta
 
 from . import config, runs
-from .paths import (CHUNK, Refused, atomic_write, clean, files_under, make_private_folders, open_regular, read_text,
-                    split_relpath, task_folders)
+from .paths import (CHUNK, Refused, atomic_write, clean, files_under, make_private_folders, open_regular, read_front_matter,
+                    read_text, split_relpath, task_folders)
 
 MAX_INPUTS = 1 << 30               # all the input files of one task: 1 GiB
 ALIVE_MAX = 300                    # Muse asks for work every minute. Not for 5 minutes: it is out of reach
@@ -98,7 +98,7 @@ def look(account, now=None):
         return dict(view, problem=problem, why=why)
 
     if not account.is_set_up():
-        return trouble("not set up", f"it is not set up on this computer (`{config.program('muse-acp')} setup {account.name}`)")
+        return trouble("not set up", f"it is not set up on this computer (`{config.program('muse-subagent')} setup {account.name}`)")
     view["waiting"], view["claimed"] = (len(task_folders(account.root / place)) for place in ("inbox", "claimed"))
     view["heartbeat_age"], state = read_heartbeat(account.root, now)
     view["used_percent"], view["resets_at"] = read_allowance(account.root, now)
@@ -131,6 +131,11 @@ def find(account, task_id):
         if config.is_real_folder(path):
             return place, path
     return None, None
+
+
+def asked_by(task):
+    """Who wrote a task. `submit` notes it above the task's text, where nothing in the text can change it."""
+    return "your owner" if read_front_matter(task / "task.md").get("asked_by") == "owner" else "another agent"
 
 
 def ended_status(place, path):
@@ -201,13 +206,28 @@ def fits(files):
     return taken
 
 
+def newest(account, count):
+    """[(id, state, the first words)] of an account's newest tasks. Their ids begin with their time."""
+    found = sorted(((task_id, place) for place in ("inbox", "claimed", "done", "failed") for task_id in task_folders(account.root / place)),
+                   reverse=True)[:count]
+    names = {"inbox": "waiting", "claimed": "at work"}
+    return [(task_id, names.get(place) or ended_status(place, account.root / place / task_id),
+             first_words(account.root / place / task_id / "task.md")) for task_id, place in found]
+
+
+def first_words(path):
+    text = (read_text(path, config.MAX_TEXT + 4096) or "").partition("\n---\n")[2].strip()
+    return clean(text.partition("\n")[0])
+
+
 def new_id(now=None):
     return f"task-{now or config.now_utc():%Y%m%d-%H%M%S}-{config.random_suffix(6)}"
 
 
-def submit(account, text, files=(), earlier=(), refused=None, task_id=None, now=None):
+def submit(account, text, files=(), earlier=(), refused=None, by_owner=False, task_id=None, now=None):
     """Hand a task to the account, and return its id. `files` are copied, and all of them must fit. `earlier` are files of
-    the account's own earlier tasks: they are linked, and only those that still fit.
+    the account's own earlier tasks: they are linked, and only those that still fit. `by_owner` says that the owner typed
+    the text, and no agent wrote it: `muse-gate` tells Muse so.
 
     `refused` says why Muse does not get the task. It is kept all the same: it goes to done/ at once, as a cancelled one."""
     now = (now or config.now_utc()).replace(microsecond=0)
@@ -220,7 +240,9 @@ def submit(account, text, files=(), earlier=(), refused=None, task_id=None, now=
     if sum(size for _, _, size in files) > MAX_INPUTS:
         raise Refused("the files are over 1 GiB together: that is the most a task takes")
     task_id = task_id or new_id(now)
-    data = f"---\nid: {task_id}\ncreated_at: {config.iso(now)}\ndeadline: {config.iso(now + DEADLINE)}\n---\n\n{text.strip()}\n".encode("utf-8", "replace")
+    head = {"id": task_id, "created_at": config.iso(now), "deadline": config.iso(now + DEADLINE),
+            "asked_by": "owner" if by_owner else "agent"}
+    data = ("---\n" + "".join(f"{key}: {value}\n" for key, value in head.items()) + f"---\n\n{text.strip()}\n").encode("utf-8", "replace")
     if len(data) > config.MAX_TEXT:
         raise Refused("the text is over 1 MiB: put the long part in a file, and link it")
     building = account.root / "tmp" / task_id
@@ -256,14 +278,14 @@ def sweep(folder):
             continue
 
 
-def cancel(account, task_id):
+def cancel(account, task_id, status="cancelled", why="it was cancelled"):
     """End a task: at once when no run works on it, else at Muse's next call. One that has ended stays as it is."""
     with runs.locked(account.root):
         place, path = find(account, task_id)
         if place == "claimed" and runs.Runs(path).working(time.time()):
             atomic_write(path / "cancel", f"cancel requested {config.iso()}\n".encode())
         elif place in ("inbox", "claimed"):
-            runs.end(account.root, place, task_id, "cancelled", "it was cancelled")
+            runs.end(account.root, place, task_id, status, why)
 
 
 class Result:

@@ -1,4 +1,4 @@
-"""`muse-acp serve <account>`: a Muse account as an agent, for any client of the Agent Client Protocol (ACP).
+"""`muse-subagent acp <account>`: a Muse account as an agent, for any client of the Agent Client Protocol (ACP).
 
 The client starts this program and talks to it in JSON-RPC, one message a line, over stdin and stdout. T3 Code starts one
 for each thread. What it asks (https://agentclientprotocol.com, version 1), and what happens:
@@ -16,35 +16,18 @@ When Muse can't take a task, because its allowance is used up, say, the client g
 
 The client's own tools and its MCP servers are not for Muse, which works on a computer of its own: they are ignored here.
 
-Python 3.9 standard library only. Tests: tests/test_agent.py.
+Python 3.9 standard library only. Tests: tests/test_acp.py.
 """
-import json
-import sys
 import threading
-import time
-import traceback
 
-from . import __version__, config, report, tasks
+from . import __version__, config, follow, report, t3, tasks
 from .conversation import Conversation, new_id
-from .paths import Refused, clean
+from .jsonrpc import FAILED, WRONG_PARAMS, WRONG_REQUEST, Failure, Server
+from .paths import Refused
 from .prompt import Request
 
 PROTOCOL = 1
-UNREADABLE, WRONG_REQUEST, NO_METHOD, WRONG_PARAMS, FAILED = -32700, -32600, -32601, -32602, -32603     # JSON-RPC's codes
-NO_SESSION, USED_UP = -32002, -32003                                                                   # ACP's own
-LOOK_EVERY = 2                     # seconds between two looks at a task
-QUIET_MAX = 150                    # Muse asks for work every minute, but not while this computer sleeps: a new task waits so long
-STUCK_MAX = 900                    # a task that no run works on, for a reason that lasts so long, is taken back
-
-
-class Failure(Exception):
-    """An error that the client gets as the answer to its request."""
-
-    def __init__(self, message, code=FAILED, **data):
-        super().__init__(message)
-        self.error = {"code": code, "message": message}
-        if data:
-            self.error["data"] = data
+NO_SESSION, USED_UP = -32002, -32003                   # ACP's own error codes
 
 
 class Cancelled(Exception):
@@ -66,67 +49,27 @@ class Turn:
         self.conversation, self.closed, self.thread = conversation, threading.Event(), None
 
 
-class Agent:
+class Agent(Server):
     def __init__(self, account, reader, writer):
-        self.account, self.reader, self.writer = account, reader, writer
-        self.sessions, self.lock = {}, threading.Lock()
+        super().__init__(reader, writer)
+        self.account, self.sessions = account, {}
         self.methods = {"initialize": self.initialize, "session/new": self.new, "session/resume": self.resume,
                         "session/cancel": self.cancel}
 
-    # --- the messages
+    def request(self, number, method, params):
+        """The answer to a prompt comes when its turn is over, and all others are answered at once."""
+        if method == "session/prompt":
+            self.prompt(number, params)
+        else:
+            super().request(number, method, params)
 
-    def serve(self):
-        """Answer the client until it closes stdin. Each message has a thread of its own, so that a cancel gets through."""
-        for line in self.reader:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                if line.strip():
-                    self.fail(None, Failure("this line is not JSON", UNREADABLE))
-                continue
-            if not isinstance(message, dict):
-                self.fail(None, Failure("this line is not a request", WRONG_REQUEST))
-            elif "id" not in message:
-                self.notice(message)
-            elif "result" not in message and "error" not in message:       # those answer a request, and this agent makes none
-                self.take(message["id"], message)
-
-    def write(self, message):
-        try:
-            with self.lock:
-                self.writer.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
-                self.writer.flush()
-        except (OSError, ValueError):
-            pass                                       # the client went away: `serve` ends when it sees the end of stdin
-
-    def fail(self, number, error):
-        self.write({"id": number, "error": error_of(error)})
-
-    def notice(self, message):
-        """A message without an id, which gets no answer. A cancel is the only one that means something here."""
-        if message.get("method") == "session/cancel" and isinstance(message.get("params"), dict):
-            self.cancel(message["params"])
-
-    def take(self, number, message):
-        """One request. The answer to a prompt comes when its turn is over, and all others are answered at once."""
-        method, params = message.get("method"), message.get("params")
-        try:
-            if not isinstance(method, str):
-                raise Failure("a request names its method", WRONG_REQUEST)
-            if not isinstance(params, dict) and params is not None:
-                raise Failure("params must be an object", WRONG_PARAMS)
-            if method == "session/prompt":
-                self.prompt(number, params or {})
-            elif method in self.methods:
-                self.write({"id": number, "result": self.methods[method](params or {})})
-            else:
-                raise Failure(f"this agent has no method {clean(method)}", NO_METHOD)
-        except Exception as error:
-            self.fail(number, error)
+    def notice(self, method, params):
+        if method == "session/cancel":
+            self.cancel(params)
 
     def initialize(self, _params):
         return {"protocolVersion": PROTOCOL, "authMethods": [],
-                "agentInfo": {"name": "muse-app-acp", "title": "Muse", "version": __version__},
+                "agentInfo": {"name": "muse-subagent", "title": "Muse", "version": __version__},
                 "agentCapabilities": {"loadSession": False, "sessionCapabilities": {"resume": {}},
                                       "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False}}}
 
@@ -176,8 +119,9 @@ class Agent:
         except Cancelled:
             outcome = {"result": {"stopReason": "cancelled"}}
         except Exception as error:
-            outcome = {"error": error_of(error)}
-        turn.closed.set()                              # before the answer: the client's next message may follow it at once
+            turn.closed.set()                          # before the answer: the client's next message may follow it at once
+            return self.fail(number, error)
+        turn.closed.set()
         self.write({"id": number, **outcome})
 
     def answer(self, turn, blocks):
@@ -194,30 +138,26 @@ class Agent:
         if task and not request.refusal:
             try:
                 self.follow(turn, task, more=True)
-            except Failure:
-                pass                                   # it is the old task's: the message is about something new
-            except Cancelled:
-                conversation.send(request, "it was cancelled")
-                raise
+            except (Failure, Cancelled):
+                pass                                   # that is about the old task, and the message is about something new
             request = Request(blocks, conversation.folder)       # that took a while: its links may lead elsewhere now
-        view = tasks.look(self.account)
-        refusal = request.refusal or (self.no_muse(view) if view["problem"] not in (None, "quiet") else None)
+        refusal, by_owner = request.refusal, t3.typed_by_the_user(request.words)
+        if turn.closed.is_set():                       # while the old task went on, or while T3 Code was asked
+            conversation.send(request, "it was cancelled")
+            raise Cancelled
         if not refusal:
             try:
-                task = conversation.send(request)
+                follow.check(self.account)
+                task = conversation.send(request, by_owner=by_owner)
+            except follow.NoMuse as error:
+                refusal = error
             except Refused as error:                   # its files are too large together, say
                 request.refuse(error)
                 refusal = error
         if refusal:                                    # at once, so that the client can ask another agent
             conversation.send(request, str(refusal))
-            raise refusal
+            raise as_failure(refusal)
         self.follow(turn, task, request)
-
-    def no_muse(self, view, more=""):
-        message = f"Muse account {self.account.name} can't take a task now: {view['why']}{more}"
-        if view["problem"] != "used up":
-            return Failure(message)
-        return Failure(message, USED_UP, **({"resetsAt": view["resets_at"]} if view["resets_at"] else {}))
 
     def follow(self, turn, task, request=None, more=False):
         """Show how a task goes until it ends, and then what came of it. `request` is there when the task is new, and `more`
@@ -225,27 +165,20 @@ class Agent:
         card = Card(self, turn)
         sent = [f"Sent: {tasks.describe(request.files)}"] if request and request.files else []
         notes = request.notes if request else []
-        since, patience = None, QUIET_MAX if request else STUCK_MAX      # how long Muse may be away, and no run works on it
-        while True:
-            state = tasks.task_state(self.account, task["id"])
-            if state["state"] not in ("waiting", "claimed"):
-                break
-            view = tasks.look(self.account)
-            if view["problem"] and not state["working"]:
-                title, since = f"Waiting for Muse: {view['why']}", since or time.monotonic()
-                if time.monotonic() - since > patience:
-                    self.drop(turn, task)
-                    card.show("Muse can't take the task", status="failed")
-                    raise self.no_muse(view, ". The task was taken back")
-            else:
-                title, since, patience = title_of(state), None, STUCK_MAX
-            here = [f"So far: {tasks.describe(state['files'])}"] if state["files"] else []
-            card.show(title, sent + here + notes)
-            if turn.closed.wait(LOOK_EVERY):
-                self.drop(turn, task)
-                card.show("Cancelled", status="failed")
-                raise Cancelled
-        result = tasks.Result(self.account, task["id"])
+
+        def show(title, files):
+            card.show(title, sent + ([f"So far: {tasks.describe(files)}"] if files else []) + notes)
+        try:
+            result = follow.until_over(self.account, task["id"], show, turn.closed, new=request is not None)
+        except follow.Stopped:
+            tasks.cancel(self.account, task["id"])
+            turn.conversation.told(task)
+            card.show("Cancelled", status="failed")
+            raise Cancelled from None
+        except follow.NoMuse as error:
+            turn.conversation.told(task)
+            card.show("Muse can't take the task", status="failed")
+            raise as_failure(error) from None
         if result.folder is None:
             turn.conversation.told(task)
             card.show("The task is gone", status="failed")
@@ -259,11 +192,6 @@ class Agent:
         turn.conversation.told(task)
         if failed:
             raise Failure("Muse did not do this task: its report says why")
-
-    def drop(self, turn, task):
-        """Cancel a task that the client no longer waits for."""
-        tasks.cancel(self.account, task["id"])
-        turn.conversation.told(task)
 
     def update(self, turn, update):
         self.write({"method": "session/update", "params": {"sessionId": turn.conversation.id, "update": update}})
@@ -285,23 +213,11 @@ class Card:
             self.shown = fields
 
 
-def title_of(state):
-    if state["state"] == "waiting":
-        ahead = state["ahead"]
-        return f"Waiting: Muse has {ahead} other task{'s' if ahead > 1 else ''} first" if ahead else "Waiting for Muse to take the task"
-    if state["working"]:
-        return "Muse is at work" + (f", run {state['run']}" if state["run"] > 1 else "")
-    return "Muse is waking up" if state["run"] == 0 else "Waiting for Muse's next run"
-
-
-def error_of(error):
-    """What went wrong, as the client gets it. A bug leaves its traceback on stderr, which clients keep in their logs."""
-    if isinstance(error, Failure):
-        return error.error
-    if isinstance(error, Refused):
-        return {"code": FAILED, "message": str(error)}
-    traceback.print_exception(type(error), error, error.__traceback__, file=sys.stderr)
-    return {"code": FAILED, "message": f"muse-acp failed: {error.__class__.__name__}: {error}"}
+def as_failure(error):
+    """Why Muse did not get a message, as ACP says it: a used-up allowance has a code of its own, and the time of the reset."""
+    if isinstance(error, follow.NoMuse) and error.view["problem"] == "used up":
+        return Failure(str(error), USED_UP, **({"resetsAt": error.view["resets_at"]} if error.view["resets_at"] else {}))
+    return Failure(str(error), FAILED)
 
 
 def folder_of(params):

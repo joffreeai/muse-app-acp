@@ -12,26 +12,31 @@ import re
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from .paths import CONTROL_RE
+
 LINKS_MAX = 10000                  # a text's further links are left as they are
 LABEL_MAX, TARGET_MAX = 1000, 4096 # characters
 TARGET_RE = re.compile(r"[ \t]*<[^<>\n]*>[^()\n]*(?=\))|(?:\\.|[^()\\\n]|\([^()\n]*\))+(?=\))")
-FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})")
+FENCE_RE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
+# What ends the paragraph before it: a quote or an item of a list, and what is over with its line (group 2), such as a heading.
+BLOCK_RE = re.compile(r"((?:[ \t]*(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]))*)[ \t]*(#{1,6}[ \t]|`{3}|~{3}|[<|]|[-=*_][-=*_ \t]*$)?")
 LINE_RE = re.compile(r":[0-9]+(?::[0-9]+)?(?:-[0-9]+)?$")
 PATH_RE = re.compile(r"`(~?/[^`\n]+)`|\"(~?/[^\"\n]+)\"|'(~?/[^'\n]+)'|(?<![\w/.:~\\<(-])(~?/[^\s\"'`<>()\[\]{}|*]+)")
 
 
 class Link:
-    """A link in a text: `start` and `end` of its target, between the brackets, the path that it names here, or None, and
-    whether it is `embedded`, as in `![logo](logo.png)`."""
+    """A `](` in a text, outside code: `start` and `end` of the link's target, the path that it names here, or None, and whether
+    it is `embedded`, as in `![logo](logo.png)`. `end` is None when it can't be read as a link here."""
 
     def __init__(self, start, end, path, embedded):
         self.start, self.end, self.path, self.embedded = start, end, path, embedded
 
 
 def every(text, *folders):
-    """The links in a text. A relative one is looked up in each of the folders."""
-    return [Link(start, end, next(filter(None, (path_of(text[start:end], folder) for folder in folders)), None),
-                 text[label - 1:label] == "!") for label, start, end in links_in(text)]
+    """The links in a text, and whatever another program could take for one. A relative one is looked up in each of the
+    folders."""
+    return [Link(start, end, end and next(filter(None, (path_of(text[start:end], folder) for folder in folders)), None),
+                 end is not None and text[label - 1:label] == "!") for label, start, end in links_in(text)]
 
 
 def find(text, *folders):
@@ -40,8 +45,9 @@ def find(text, *folders):
 
 
 def links_in(text):
-    """[(where the label starts, where the target starts, where it ends)] for the links outside code, in order."""
-    found, code, done = [], iter(code_in(text)), 0
+    """[(where the label starts, where the target starts, where it ends)] for each `](` outside code, in order. The first and
+    the last are None when it can't be read as a link: when its target goes on in the next line, say."""
+    found, code = [], iter(code_in(text))
     code_start, code_end = next(code, (len(text), len(text)))
     for number, match in enumerate(re.finditer(r"\]\(", text)):
         middle, start = match.span()
@@ -49,14 +55,12 @@ def links_in(text):
             code_start, code_end = next(code, (len(text), len(text) + 1))
         if number == LINKS_MAX:
             break
-        if middle < done or code_start <= middle:
+        if code_start <= middle:
             continue
         window = text[start:start + TARGET_MAX]
         target = TARGET_RE.match(window) if ")" in window else None
-        label = label_before(text, middle) if target else None
-        if label is not None:
-            done = start + target.end()
-            found.append((label, start, done))
+        label = label_before(text, middle) if target and "](" not in target.group() else None
+        found.append((label, start, None if label is None else start + target.end()))
     return found
 
 
@@ -76,30 +80,44 @@ def label_before(text, end):
     return None
 
 
+def is_escaped(text, place):
+    """Whether a backslash takes its meaning from the character at this place."""
+    before = place
+    while before and text[before - 1] == "\\":
+        before -= 1
+    return (place - before) % 2 == 1
+
+
 def code_in(text):
     """[(start, end)] for the code in a text, in order: blocks between ``` lines, and pieces of a paragraph between
     backticks."""
-    found, ticks, paragraph, place, fence, begin = [], [], 0, 0, None, 0
+    found, ticks, paragraph, place, fence, indent, begin = [], [], 0, 0, None, 0, 0
     for line in text.split("\n"):
-        end = place + len(line)
-        opening = FENCE_RE.match(line)
-        if fence:
-            if opening and opening.group(1).startswith(fence) and not line[opening.end():].strip():
-                found.append((begin, end))
+        end, spaces, opening = place + len(line), len(line) - len(line.lstrip()), FENCE_RE.match(line)
+        if fence and opening and opening.group(1).startswith(fence) and not line[opening.end():].strip():
+            found.append((begin, end))
+            fence = None
+        elif not fence or (spaces < indent and line.strip()):
+            if fence:                                      # it stands in an item of a list, and that is over
+                found.append((begin, place))
                 fence = None
-        elif opening:
-            fence, begin, paragraph = opening.group(1), place, paragraph + 1
-        elif not line.strip():
-            paragraph += 1
-        else:
-            ticks += [(place + tick.start(), place + tick.end(), paragraph) for tick in re.finditer("`+", line)]
+            if opening:
+                fence, indent, begin, paragraph = opening.group(1), spaces, end, paragraph + 1
+            elif not line.strip():
+                paragraph += 1
+            else:
+                inner, alone = BLOCK_RE.match(line).groups()
+                paragraph += 1 if inner or alone else 0
+                ticks += [(place + tick.start(), place + tick.end(), paragraph) for tick in re.finditer("`+", line)]
+                paragraph += 1 if alone else 0
         place = end + 1
     if fence:
         found.append((begin, len(text)))
     partner, latest = [None] * len(ticks), {}              # the next backticks of the same number in the same paragraph
     for number in range(len(ticks) - 1, -1, -1):
         start, end, paragraph = ticks[number]
-        partner[number] = latest.get((paragraph, end - start))
+        opens = end - start - is_escaped(text, start)      # a backslash before them counts, except when they end a piece of code
+        partner[number] = latest.get((paragraph, opens))
         latest[paragraph, end - start] = number
     number = 0
     while number < len(ticks):
@@ -156,8 +174,9 @@ def named_files(text):
     """The files that a text names by their path alone, without a link. Only those that are there."""
     parts, done, files = [], 0, []
     for label, _, end in links_in(text):
-        parts.append(text[done:label])                     # empty when a link stands in another one's label
-        done = max(done, end + 1)
+        if end:
+            parts.append(text[done:label])                 # empty when a link stands in another one's label
+            done = max(done, end + 1)
     for number, match in enumerate(PATH_RE.finditer(" ".join(parts + [text[done:]]))):
         if number == LINKS_MAX:
             break
@@ -181,4 +200,4 @@ def target_for(path):
 
 def label_for(text):
     """A file's name as a link's label, with nothing in it that would end the label or be taken for Markdown."""
-    return re.sub(r"([\\\[\]*_`<>])", r"\\\1", re.sub(r"[\x00-\x1f\x7f]", "?", text))
+    return re.sub(r"([\\\[\]*_`<>])", r"\\\1", CONTROL_RE.sub("?", text))

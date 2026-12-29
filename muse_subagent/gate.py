@@ -1,8 +1,8 @@
 """muse-gate: the only thing on the owner's computer that Muse uses.
 
-Muse's SSH key starts it, as one line in `~/.ssh/authorized_keys` that `muse-acp setup` prints:
+Muse's SSH key starts it, as one line in `~/.ssh/authorized_keys` that `muse-subagent setup` prints:
 
-    restrict,command="<path of bin/muse-gate> muse-2" ssh-ed25519 AAAA... muse-2-2026-01-15
+    from="<Tailscale's addresses>",restrict,command="<path of bin/muse-gate> muse-2" ssh-ed25519 AAAA... muse-2-2026-01-15
 
 So sshd starts the gate with the account's name and nothing else: no shell, no pty, no port forwarding. The gate reads
 the command that Muse sent from $SSH_ORIGINAL_COMMAND, splits it the way a shell splits words (but runs no shell, and
@@ -45,7 +45,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from . import allowance, config, paths, runs
+from . import allowance, config, paths, runs, tasks
 from .paths import Refused, CHUNK, check_id, clean, mark_touched, real_folder, split_relpath
 
 REFUSED = 2
@@ -62,7 +62,7 @@ SILENCE_MAX = 120                  # when nothing comes for so many seconds in t
 LOG_MAX = 1 << 20                  # a log over 1 MiB becomes gate.log.1, and a new log starts
 EMPTY_LOG = {"verb": "-", "id": "-", "relpath": "-", "bytes": "-", "note": ""}
 MUSE_STATUSES = ("done", "blocked", "failed", "cancelled")     # the others are the gate's: expired, invalid
-GATE = "~/workspace/muse-pool/gate"                             # the program on Muse's computer that reaches this one
+GATE = "~/workspace/muse-subagent/gate"                             # the program on Muse's computer that reaches this one
 
 
 class NotWhole(Exception):
@@ -107,7 +107,7 @@ class Gate:
         try:
             return real_folder(self.root / name, "queue folder")
         except Refused:
-            raise Refused("this account is not set up: a folder is missing (your owner runs `muse-acp setup`)") from None
+            raise Refused("this account is not set up: a folder is missing (your owner runs `muse-subagent setup`)") from None
 
     def claimed(self, task_id):
         """The folder of a task that Muse has."""
@@ -180,13 +180,15 @@ class Gate:
             paths.atomic_write(self.root / ".alive", f"{config.iso()} {'stopped' if stopped else 'ok'}\n".encode())
             if stopped:
                 return self.answer("silent", "your owner stopped this account")
+            used, _ = tasks.read_allowance(self.root, config.now_utc())
+            used_up = used is not None and used >= tasks.WEEKLY_LIMIT
             ends = time.monotonic() + WATCH_SECONDS
             while not too_late():
                 with runs.locked(self.root):
-                    task_id, found = runs.next_run(self.root, time.time())
+                    task_id, found = runs.next_run(self.root, time.time(), used_up)
                 if task_id:
                     self.log["id"] = task_id
-                    return self.answer("wake", f"A task from your owner's queue is ready. Run: {GATE} claim {task_id} {found}")
+                    return self.answer("wake", f"A task is ready. Run: {GATE} claim {task_id} {found}")
                 left = ends - time.monotonic()
                 if left <= 0:
                     return self.answer("silent", found)
@@ -199,7 +201,7 @@ class Gate:
         self.say(f"{word}: {text}")
 
     def keep_allowance(self, data):
-        """What the allowance command on Muse's computer printed, as the report that `muse-acp` reads (`status.json`)."""
+        """What the allowance command on Muse's computer printed, as the report that `muse-subagent` reads (`status.json`)."""
         checked = config.now_utc().replace(microsecond=0)
         text = data.decode("utf-8", "replace") if len(data) <= MAX_ALLOWANCE else "too long"
         reading = allowance.parse_text(text, checked)
@@ -231,6 +233,8 @@ class Gate:
             raise Refused("the task cannot be read, and is ended: end your run") from None
         self.say(f"Task {task_id}. This is run {run} of at most {runs.MAX_RUNS}. It is {config.iso()} now, and Muse cuts "
                  f"this run off at about {config.iso(datetime.fromtimestamp(cut, timezone.utc))}.")
+        self.say("")
+        self.say(f"Asked by: {tasks.asked_by(task)}")
         self.say("")
         self.say(guide().replace("<id>", task_id))
         self.say_files("Input files, for `gate get`", inputs)
@@ -277,6 +281,8 @@ class Gate:
         task_id = check_id(args[0])
         self.log["id"], self.log["relpath"] = task_id, args[1]
         parts = below("out", args[1])
+        if paths.UNSAFE_RE.search(args[1]):             # a later task may get this file, and write the name between quotes
+            raise Refused("a quote, a `$` or a backslash is in the path: give this file another name")
         size = self.size_given(args[2])
         with runs.locked(self.root):                    # what could stand in the way is found before a byte is read
             temp, handle = self.make_room(self.claimed(task_id), parts, size)
@@ -313,9 +319,12 @@ class Gate:
         so files that come at the same moment count in full. Returns the temporary file's path and its open handle."""
         self.check_output_path(task / "out", parts)
         scratch = self.scratch_folder(task)
-        tag = tag_of("/".join(parts))
-        sizes = {tag_of(relative): length for relative, _, length in paths.files_under(task / "out", "the task's output files")}
-        earlier = []
+        wanted = "/".join(parts)
+        tag, sizes, earlier = tag_of(wanted), {}, []
+        for relative, _, length in paths.files_under(task / "out", "the task's output files"):
+            if relative != wanted and paths.one_name(relative) == paths.one_name(wanted):       # one file, on the disk of a Mac
+                raise Refused(f"out/{relative} is there already, and only capital letters tell the two apart: give this file another name")
+            sizes[tag_of(relative)] = length
         for name, path, length in paths.files_under(scratch, "the files on their way"):
             coming = name[1:17]
             sizes[coming] = max(length, sizes.get(coming, 0))
@@ -435,7 +444,7 @@ def below(folder, path):
 
 def tag_of(relative):
     """What the name of a temporary file begins with, after its dot: it says which output file it will be."""
-    return hashlib.sha256(relative.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    return hashlib.sha256(paths.one_name(relative).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
 def guide():

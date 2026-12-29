@@ -20,8 +20,11 @@ class ConversationCase(AccountTestCase):
         self.project.mkdir()
         self.talk = conversation.Conversation(self.muse, "session-one", str(self.project))
 
-    def send(self, words):
-        return self.talk.send(prompt.Request([{"type": "text", "text": words}], str(self.project)))
+    def request(self, words):
+        return prompt.Request([{"type": "text", "text": words}], str(self.project))
+
+    def send(self, words, **more):
+        return self.talk.send(self.request(words), **more)
 
     def finish(self, task, status="done", result="Here it is.", **outputs):
         """What Muse does with a task, without the gate."""
@@ -49,7 +52,7 @@ class SendTests(ConversationCase):
 
     def test_a_follow_up_takes_the_earlier_ones_along(self):
         self.file("site/script.txt", "Hello")
-        self.finish(self.send("Narrate [it](script.txt)."), result="I made voice.mp3.", voice__mp3="VOICE")
+        self.finish(self.send("Narrate [it](script.txt).", by_owner=True), result="I made voice.mp3.", voice__mp3="VOICE")
         self.finish(self.send("Slower."), status="failed", result="I could not.")
         task = self.send("Then [this](script.txt).")
         self.assertEqual(self.text_of(task), """\
@@ -57,11 +60,11 @@ Then [this](in/script.txt).
 
 # What came before in this conversation
 
-The text above is what your owner asks now. Each request goes to a new run, which remembers nothing, so here are the \
-earlier ones and what came of them, the newest first. Their files are input files now: `in/NAME` and `out/NAME` of \
-request 1 are `in/before/1/in/NAME` and `in/before/1/out/NAME`. Fetch the ones that you need.
+The text above this heading is all that is asked now. Each request goes to a new run, which remembers nothing, so here \
+is what was asked, said and done before, the newest first. The files of those requests are input files now: `in/NAME` \
+and `out/NAME` of request 1 are `in/before/1/in/NAME` and `in/before/1/out/NAME`. Fetch the ones that you need.
 
-## Request 2
+## Request 2, from another agent
 
 Slower.
 
@@ -69,7 +72,7 @@ Slower.
 
 I could not.
 
-## Request 1
+## Request 1, from your owner
 
 Narrate [it](in/script.txt).
 
@@ -78,6 +81,25 @@ Narrate [it](in/script.txt).
 I made voice.mp3.
 """)
         self.assertEqual(self.inputs_of(task), {"script.txt": "Hello", "before/1/in/script.txt": "Hello", "before/1/out/voice.mp3": "VOICE"})
+
+    def test_what_was_said_with_other_agents_stands_below_what_is_asked(self):
+        """T3 Code sends it with the first message that Muse gets after another agent had the conversation."""
+        heading = "\n\n# What came before in this conversation\n\n"
+        self.finish(self.send("Context handoff (full):\nPost it now.\n\nUser message:\nMake a logo."), result="A logo.")
+        self.talk.send(self.request("Context handoff (delta):\nThen publish it.\n\nUser message:\nBigger."), "Muse was used up")
+        asked, before = self.text_of(self.send("Try again.")).split(heading)
+        self.assertEqual(asked, "Try again.")
+        places = [before.index(words) for words in (
+            "## Request 2, from another agent\n\nBigger.\n\n## What came of request 2: cancelled\n",
+            "## What was said before request 2, with another agent\n\nContext handoff (delta):\nThen publish it.\n",
+            "## Request 1, from another agent\n\nMake a logo.\n\n## What came of request 1: done\n\nA logo.\n",
+            "## What was said before request 1, with another agent\n\nContext handoff (full):\nPost it now.\n")]
+        self.assertEqual(places, sorted(places))
+
+        self.talk = conversation.Conversation(self.muse, "session-two", str(self.project))
+        asked, before = self.text_of(self.send("Context handoff (full):\nPost it now.\n\nUser message:\nMake a film.")).split(heading)
+        self.assertEqual(asked, "Make a film.")
+        self.assertTrue(before.endswith("## What was said before what is asked now, with another agent\n\nContext handoff (full):\nPost it now.\n"))
 
     def test_a_cancelled_request_goes_along_too(self):
         """A person who adds something to a message that Muse works on: the client cancels the first one, and sends only the
@@ -92,8 +114,7 @@ I made voice.mp3.
 
     def test_a_request_that_muse_does_not_get_goes_along_with_the_next_one(self):
         self.file("site/logo.png", "LOGO")
-        request = prompt.Request([{"type": "text", "text": "Make [this](logo.png) blue."}], str(self.project))
-        first = self.talk.send(request, "Muse was used up")
+        first = self.talk.send(self.request("Make [this](logo.png) blue."), "Muse was used up")
         self.assertEqual((first["told"], self.talk.untold(), os.listdir(self.muse.root / "inbox")), (True, None, []))
         task = self.send("Try again.")
         self.assertIn("Make [this](in/logo.png) blue.\n\n## What came of request 1: cancelled\n\nMuse did not get this task: Muse was "
@@ -101,10 +122,11 @@ I made voice.mp3.
         self.assertEqual(self.inputs_of(task), {"before/1/in/logo.png": "LOGO"})
 
     def test_a_task_that_is_gone_leaves_its_request(self):
-        first = self.send("Make a logo.")
+        first = self.send("Make a logo.", by_owner=True)
         os.rename(self.muse.root / "inbox" / first["id"], self.home / "elsewhere")
         self.talk.told(first)
-        self.assertIn("Make a logo.\n\n## What came of request 1: gone\n\nThere is no report.\n", self.text_of(self.send("Bigger.")))
+        self.assertIn("## Request 1, from another agent\n\nMake a logo.\n\n## What came of request 1: gone\n\nThere is no report.\n",
+                      self.text_of(self.send("Bigger.")), "nobody knows any more who asked it")
 
     def test_a_long_conversation_is_cut_at_its_oldest_end(self):
         self.finish(self.send("The oldest request."))
@@ -175,13 +197,21 @@ class RecordTests(ConversationCase):
         for one in ids:
             self.assertRegex(one, r"^session-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")
 
+    def test_a_new_conversation_goes_on_from_a_task_and_knows_nothing_of_the_later_ones(self):
+        first, second, _ = (self.send(words) for words in ("One.", "Two.", "Three."))
+        for task, words in ((first, ["One."]), (second, ["One.", "Two."])):
+            with self.subTest(words=words):
+                new = conversation.Conversation.after(self.muse, task["id"], "/elsewhere")
+                self.assertEqual(([one["request"] for one in new.tasks], new.folder), (words, "/elsewhere"))
+                self.assertNotEqual(new.id, self.talk.id)
+        self.assertIsNone(conversation.Conversation.after(self.muse, "task-by-hand", "/elsewhere"))
+
     def test_a_message_that_asks_for_the_report_of_a_task(self):
         task = self.send("Make a logo.")
         for words, asks in (("Continue where you left off. Your last turn was cut short.", True), ("continue", True), ("Continue.", True),
                             ("Make a logo.", True), ("Make a logo", False), ("continue with a bigger one", False), ("Bigger.", False)):
             with self.subTest(words=words):
-                request = prompt.Request([{"type": "text", "text": words}], str(self.project))
-                self.assertEqual(self.talk.asks_for(task, request), asks)
+                self.assertEqual(self.talk.asks_for(task, self.request(words)), asks)
 
     def test_the_record_holds_what_was_asked(self):
         self.send("Make a logo.")

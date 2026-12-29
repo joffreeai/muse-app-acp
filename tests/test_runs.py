@@ -281,6 +281,18 @@ class NextRunAndStartTests(RunsCase):
             self.assertEqual(runs.next_run(self.root, T0 + 1300), ("task-c", 1))
         self.assertTrue((self.root / "done" / "task-a").is_dir())
 
+    def test_a_used_up_allowance_stops_only_the_task_that_has_not_begun(self):
+        self.assertEqual(runs.next_run(self.root, T0, used_up=True), (None, "no task is waiting"))
+        self.make_task("task-b", where="inbox")
+        self.assertEqual(runs.next_run(self.root, T0, used_up=True), (None, "the weekly allowance is used up, so the next task waits"))
+        self.assertTrue((self.root / "inbox" / "task-b").is_dir())
+
+        begun = self.make_task("task-a")
+        self.write_runs(begun, [(-1000, "woken"), (-990, "started 1")])
+        with mock.patch.object(config, "now_utc", return_value=BASE):
+            self.assertEqual(runs.next_run(self.root, T0, used_up=True), ("task-a", 2))
+        self.assertTrue((self.root / "inbox" / "task-b").is_dir())
+
     def start_at(self, folder, offset_seconds, number):
         with mock.patch.object(config, "now_utc", return_value=at(offset_seconds)):
             return runs.start(folder, number)

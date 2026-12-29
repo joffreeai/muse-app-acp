@@ -67,7 +67,7 @@ except subprocess.TimeoutExpired:
 SITECUSTOMIZE = f"""\
 import os, sys
 sys.path.insert(0, {str(SKILL)!r})
-from muse_acp import gate
+from muse_subagent import gate
 if "TEST_WATCH_SECONDS" in os.environ:
     gate.WATCH_SECONDS = float(os.environ["TEST_WATCH_SECONDS"])
 """
@@ -85,9 +85,9 @@ class HookCase(AccountTestCase):
         (self.site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
 
         # Install the real muse-side/gate and the stand-in mac-ssh.sh at the paths that Muse uses.
-        (self.home / "workspace" / "muse-pool").mkdir(parents=True)
+        (self.home / "workspace" / "muse-subagent").mkdir(parents=True)
         (self.home / "workspace" / "ssh-mac").mkdir(parents=True)
-        self.gate_bin = self.home / "workspace" / "muse-pool" / "gate"
+        self.gate_bin = self.home / "workspace" / "muse-subagent" / "gate"
         shutil.copy(GATE_WRAPPER, self.gate_bin)
         self.gate_bin.chmod(0o755)
         self.mac_ssh = self.home / "workspace" / "ssh-mac" / "mac-ssh.sh"
@@ -158,7 +158,7 @@ class HookTests(HookCase):
         self.run_hook()
         what, text, payload = self.one()
         self.assertEqual((what, payload), ("wake", {}))
-        self.assertIn("~/workspace/muse-pool/gate claim task-one 1", text)
+        self.assertIn("~/workspace/muse-subagent/gate claim task-one 1", text)
         self.assertTrue((self.root / "claimed" / "task-one").is_dir())
 
     def test_stop_file_keeps_it_silent(self):
@@ -188,7 +188,7 @@ class HookTests(HookCase):
 
     def test_an_answer_that_did_not_come_whole_wakes_nobody(self):
         """A connection that breaks in the middle of an answer: ssh exits with 255."""
-        for text in ("wake: A task from your owner's queue is ready. Run: ~/workspace/muse-pool/ga", "wake: ", "wake", "silent: no"):
+        for text in ("wake: A task is ready. Run: ~/workspace/muse-subagent/ga", "wake: ", "wake", "silent: no"):
             with self.subTest(text=text):
                 self.run_hook(FAKE_MAC_SAYS=text, FAKE_MAC_CODE="255")
                 self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
@@ -226,16 +226,20 @@ class HookTests(HookCase):
         self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
 
     def test_the_gate_wrapper_quotes_arguments_with_quotes_and_dollar_signs(self):
-        self.put_task("muse-2", "task-one")
-        self.run_hook()
-        claim = subprocess.run([str(self.gate_bin), "claim", "task-one", "1"],
-                               capture_output=True, text=True, env=self.base_env(), timeout=30)
-        self.assertEqual(claim.returncode, 0, claim.stderr)
         name = "a 'quoted' \"$HOME\" $(touch pwned) `id`.txt"
-        put = subprocess.run([str(self.gate_bin), "put", "task-one", "out/" + name, "5"],
-                             input=b"hello", capture_output=True, env=self.base_env(), timeout=30)
-        self.assertEqual(put.returncode, 0, put.stderr)
-        self.assertEqual((self.root / "claimed" / "task-one" / "out" / name).read_bytes(), b"hello")
+        self.put_task("muse-2", "task-one", inputs={name: b"hello"})
+        self.run_hook()
+
+        def gate(*words):
+            return subprocess.run([str(self.gate_bin), *words], input=b"hello", capture_output=True, env=self.base_env(), timeout=30)
+
+        claim = gate("claim", "task-one", "1")
+        self.assertEqual(claim.returncode, 0, claim.stderr)
+        get = gate("get", "task-one", "in/" + name)
+        self.assertEqual((get.returncode, get.stdout), (0, b"hello"), get.stderr)
+        put = gate("put", "task-one", "out/" + name, "5")
+        self.assertEqual((put.returncode, put.stdout), (2, b""))
+        self.assertIn(b"give this file another name", put.stderr)
         self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
 
     def test_hook_and_gate_are_valid_and_executable(self):

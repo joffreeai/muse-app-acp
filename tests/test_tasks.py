@@ -96,7 +96,7 @@ class LookTests(TasksCase):
         (self.root / "tmp").rmdir()
         problem, why = self.problem()
         self.assertEqual(problem, "not set up")
-        self.assertIn("muse-acp setup muse-2", why)
+        self.assertIn("muse-subagent setup muse-2", why)
         self.assertEqual(tasks.look(config.Account("muse-9"))["problem"], "not set up")
 
     def test_a_muse_that_does_not_start_after_two_wakes(self):
@@ -185,7 +185,7 @@ class SubmitTests(TasksCase):
         self.assertEqual(self.tree(folder), ["in", "in/one", "in/sub", "in/sub/two", "task.md"])
         self.assertEqual((folder / "in" / "sub" / "two").read_bytes(), b"\x00\x02")
         self.assertEqual((folder / "task.md").read_text(), f"---\nid: {task_id}\ncreated_at: 2026-01-15T05:11:02Z\n"
-                                                           "deadline: 2026-01-16T05:11:02Z\n---\n\nFirst line.\n\nSecond line.\n")
+                                                           "deadline: 2026-01-16T05:11:02Z\nasked_by: agent\n---\n\nFirst line.\n\nSecond line.\n")
         self.assertEqual(os.listdir(self.root / "tmp"), [])
         self.assertTrue((self.home / "source" / "one").exists(), "files are copied, never moved")
         self.assertEqual([stat.S_IMODE(os.stat(folder / name).st_mode) for name in ("", "task.md", "in/one")], [0o700, 0o600, 0o600])
@@ -225,7 +225,7 @@ class SubmitTests(TasksCase):
     def test_an_account_that_is_not_set_up_is_refused(self):
         with self.assertRaisesRegex(paths.Refused, "not set up"):
             tasks.submit(config.Account("muse-9"), "x")
-        self.assertFalse((self.home / "muse-acp" / "muse-9").exists())
+        self.assertFalse((self.home / "muse-tasks" / "muse-9").exists())
 
     def test_files_of_earlier_tasks_are_linked_as_far_as_they_fit(self):
         old = self.files(old1=b"1234", old2=b"56", old3=b"7")

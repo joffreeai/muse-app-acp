@@ -9,8 +9,11 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -19,7 +22,8 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL))
 
-from muse_acp import agent, allowance, cli, config, conversation, gate, links, paths, prompt, report, runs, tasks  # noqa: E402
+from muse_subagent import (acp, allowance, cli, config, conversation, follow, gate, jsonrpc, links, mcp, paths, prompt, report, runs,  # noqa: E402
+                           t3, tasks)
 
 KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 # The lines around a private key, each in two pieces, so that no scanner takes a test file for a file that holds one.
@@ -62,6 +66,61 @@ class FakeStdin:
         raise io.UnsupportedOperation("fileno")
 
 
+class Client:
+    """A client that starts `muse-subagent <command>` as a program of its own, and talks to it in JSON-RPC. `limits` are other
+    values for `follow.py`, and `more` is code that the program runs first."""
+
+    def __init__(self, *command, more="", cwd=None, **limits):
+        code = ["import sys", f"sys.path.insert(0, {str(SKILL)!r})", "from muse_subagent import cli, conversation, follow, mcp, t3, tasks",
+                *(f"follow.{name} = {value}" for name, value in {"LOOK_EVERY": 0.01, **limits}.items()), more,
+                f"sys.exit(cli.main({list(command)!r}))"]
+        self.program = subprocess.Popen([sys.executable, "-c", "\n".join(code)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, cwd=cwd)
+        self.number, self.notes, self.answers, self.errors = 0, [], {}, b""
+        self.guard = threading.Timer(60, self.program.kill)        # so that a test never waits for ever
+        self.guard.start()
+
+    def leave(self, kill=False):
+        """Go away: close the program's stdin, or kill it. Returns its exit code."""
+        if not self.program.stdin.closed:
+            if kill:
+                self.program.kill()
+            self.errors += self.program.communicate(timeout=20)[1]
+        self.guard.cancel()
+        return self.program.returncode
+
+    def write(self, data):
+        self.program.stdin.write(data)
+        self.program.stdin.flush()
+
+    def send(self, method, params=None, notification=False):
+        """Send a request, and return its number."""
+        self.number += 1
+        message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        self.write(json.dumps(message if notification else {**message, "id": self.number}).encode() + b"\n")
+        return self.number
+
+    def hear(self):
+        """The next message of the program."""
+        line = self.program.stdout.readline()
+        assert line, "the program ended, or said nothing for a minute"
+        message = json.loads(line)
+        assert message["jsonrpc"] == "2.0", message
+        if "method" in message:
+            self.notes.append(message["params"])
+        else:
+            self.answers[message["id"]] = message
+        return message
+
+    def answer(self, number):
+        while number not in self.answers:
+            self.hear()
+        return self.answers.pop(number)
+
+    def call(self, method, params=None):
+        return self.answer(self.send(method, params))
+
+
 def no_socket(*args, **kwargs):
     raise AssertionError("a test tried to open a network connection")
 
@@ -72,7 +131,7 @@ class AccountTestCase(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="muse-acp-test-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="muse-subagent-test-")
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
         for patcher in (mock.patch.dict(os.environ, {"HOME": str(self.home)}),
@@ -123,6 +182,31 @@ class AccountTestCase(unittest.TestCase):
             path.write_bytes(data)
         return folder
 
+    # --- Muse's part, done with the gate
+
+    def wake(self, name="muse-2"):
+        """Muse's hook asks for work, and Muse claims the task that waits. Returns its id, and the task's text."""
+        inbox, ends = self.account(name).root / "inbox", time.monotonic() + 20
+        while not os.listdir(inbox) and time.monotonic() < ends:
+            time.sleep(0.01)
+        said = self.gate("watch", account=name).text
+        self.assertTrue(said.startswith("wake: "), said)
+        task_id, number = said.split()[-2:]
+        self.claimed = self.gate(f"claim {task_id} {number}", account=name)
+        self.assertEqual(self.claimed.code, 0, self.claimed.err)
+        return task_id, self.claimed.text.split("# The task: everything below this line\n\n", 1)[1].split("---\n\n", 1)[1]
+
+    def do(self, status="done", result="Here it is.", **outputs):
+        """Muse does the task that waits."""
+        task_id, text = self.wake()
+        for name, data in outputs.items():
+            self.assertEqual(self.gate_put(f"{task_id} out/{name.replace('__', '.')}", data).code, 0)
+        self.assertEqual(self.gate_finish(f"{task_id} {status}", result.encode()).code, 0)
+        return task_id, text
+
+    def tasks_in(self, *places, name="muse-2"):
+        return sorted(task_id for place in places for task_id in os.listdir(self.account(name).root / place))
+
     # --- running the gate and the command, in this process
 
     def gate(self, command, stdin=b"", account="muse-2", stdout=None, words=None):
@@ -142,7 +226,7 @@ class AccountTestCase(unittest.TestCase):
         return self.gate(f"finish {words} {len(result)}", result, **more)
 
     def cli(self, *argv, stdin=""):
-        """One `muse-acp` call, in this process."""
+        """One `muse-subagent` call, in this process."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", FakeStdin(stdin)):
             code = cli.main(list(argv))

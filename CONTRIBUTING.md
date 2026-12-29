@@ -4,7 +4,7 @@ Pull requests and setup reports are welcome.
 
 ## Help we want
 
-- **Other setups.** If you try it on Linux, with several Muse accounts, or in another ACP client than T3 Code, open a [setup report](https://github.com/joffreeai/muse-app-acp/issues/new?template=setup-report.md): what worked, and what broke.
+- **Other setups.** If you try it on Linux, with several Muse accounts, in Codex, or in a client that [the README](README.md#whats-tested) does not name, open a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md): what worked, and what broke.
 - **Fixes** for what you find.
 - **Shorter and clearer texts.**
 

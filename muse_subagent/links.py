@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from . import system
 from .paths import CONTROL_RE
 
 LINKS_MAX = 10000                  # a text's further links are left as they are
@@ -21,7 +22,10 @@ FENCE_RE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 # What ends the paragraph before it: a quote or an item of a list, and what is over with its line (group 2), such as a heading.
 BLOCK_RE = re.compile(r"((?:[ \t]*(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t]))*)[ \t]*(#{1,6}[ \t]|`{3}|~{3}|[<|]|[-=*_][-=*_ \t]*$)?")
 LINE_RE = re.compile(r":[0-9]+(?::[0-9]+)?(?:-[0-9]+)?$")
-PATH_RE = re.compile(r"`(~?/[^`\n]+)`|\"(~?/[^\"\n]+)\"|'(~?/[^'\n]+)'|(?<![\w/.:~\\<(-])(~?/[^\s\"'`<>()\[\]{}|*]+)")
+START = rf"(?:~[\\/]|{system.ABSOLUTE})" if system.WINDOWS else "~?/"
+PATH_RE = re.compile(rf"`({START}[^`\n]+)`|\"({START}[^\"\n]+)\"|'({START}[^'\n]+)'|"
+                     rf"(?<![\w/.:~\\<(-])({START}[^\s\"'`<>()\[\]{{}}|*]+)")
+HERE_RE = re.compile(START if system.WINDOWS else "~/")                          # what can only be a path of this computer
 
 
 class Link:
@@ -131,32 +135,37 @@ def code_in(text):
 def path_of(target, folder):
     """The path that a link's target names, or None when it names a web page, a heading, or nothing here.
 
-    A path that is not there is given back too when it can only be a path of this computer: it starts with ~/ or file://,
-    or its first folder is here. A link such as /docs/start in the text of a web site is not one.
+    A path that is not there is given back too when it can only be a path of this computer: it starts with ~/, a drive or
+    file://, or its first folder is here. A link such as /docs/start in the text of a web site is not one.
     """
     target = target.strip()
     if target.startswith("<") and ">" in target:
         target = target[1:target.rindex(">")]
+        readings = [target]
     else:
-        target = re.sub(r"\\([()\[\] ])", r"\1", without_title(target))
-    here = target.startswith("~/")
+        target = without_title(target)
+        readings = [re.sub(r"\\([()\[\] ])", r"\1", target)] + ([target] if system.WINDOWS else [])      # a path has them there
+    here = HERE_RE.match(unquote(target)) is not None
     if target.lower().startswith("file://"):
-        host, _, rest = target[7:].partition("/")
-        if host not in ("", "localhost"):
-            return None
-        target, here = "/" + rest, True
+        if not re.match("(?i:file://(?:localhost)?/)", target) and not (system.WINDOWS and HERE_RE.match(target[7:])):
+            return None                                    # it names another computer
+        readings, here = [re.sub("^(?i:file://(?:localhost)?)", "", reading) for reading in readings], True
     elif not target or target[0] in "#?" or target.startswith("//") or "://" in target:
         return None
     forms = []
-    for form in (target, unquote(target)):
+    for form in (way for reading in readings for way in (reading, unquote(reading))):
         for shorter in (form, form.partition("#")[0], LINE_RE.sub("", form.partition("#")[0])):
+            if system.WINDOWS:
+                shorter = re.sub(r"^[\\/](?=[A-Za-z]:)", "", shorter)                 # /C:/site is C:/site
             if shorter and "\x00" not in shorter:
-                forms.append(os.path.normpath(os.path.join(folder, os.path.expanduser(shorter))))
+                path = os.path.normpath(os.path.join(folder, os.path.expanduser(shorter)))
+                if path not in forms and not system.is_elsewhere(path, folder):
+                    forms.append(path)
     for form in forms:
         if os.path.lexists(form):
             return form
     parts = Path(forms[-1]).parts if forms else ()
-    if here or (target.startswith("/") and len(parts) > 2 and os.path.isdir(os.path.join(parts[0], parts[1]))):
+    if forms and here or (target.startswith("/") and len(parts) > 2 and os.path.isdir(os.path.join(parts[0], parts[1]))):
         return forms[-1]
     return None
 
@@ -183,7 +192,8 @@ def named_files(text):
         name = match.group(match.lastindex)
         name = name.rstrip(".,:;!?") if match.lastindex == 4 else name
         for form in (name, LINE_RE.sub("", name)):
-            if form not in files and os.path.isfile(os.path.expanduser(form)):
+            path = os.path.expanduser(form)
+            if form not in files and not system.is_elsewhere(path, Path.home()) and os.path.isfile(path):
                 files.append(form)
                 break
     return files
@@ -191,11 +201,11 @@ def named_files(text):
 
 def target_for(path):
     """A path as a link's target: as it is, between < and > when it has a space or a bracket, and with %20 and the like when
-    it has a character that would mean something else there."""
-    path = str(path)
+    it has a character that would mean something else there. One of Windows gets slashes, as in C:/site/logo.png."""
+    drive, path = os.path.splitdrive(str(path).replace("\\", "/") if system.WINDOWS else str(path))
     if re.search(r"[<>%\\#?]|[^\S ]|:[0-9]", path):
-        return "".join(char if re.match(r"[^\s()<>%\\#?:]", char) else quote(char, safe="") for char in path)
-    return f"<{path}>" if re.search(r"[ ()]", path) else path
+        return drive + "".join(char if re.match(r"[^\s()<>%\\#?:]", char) else quote(char, safe="") for char in path)
+    return f"<{drive}{path}>" if re.search(r"[ ()]", path) else drive + path
 
 
 def label_for(text):

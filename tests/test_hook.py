@@ -1,9 +1,10 @@
-"""Muse's hook and gate wrapper, run for real under bash against the real `bin/muse-gate`.
+"""Muse's hook and its script `gate`, run for real under bash against the real `bin/muse-gate`.
 
     python3 -m unittest discover -s tests -v
 
-The pieces Muse provides are stood in for: the runtime (`silent` and `wake`), `mac-ssh.sh` (runs the real `bin/muse-gate`
-with `SSH_ORIGINAL_COMMAND`), `subscription-status`, and `timeout` (macOS has none).
+The pieces Muse provides are stood in for: the runtime (`silent` and `wake`), `subscription-status`, and `timeout` (macOS has
+none). So is `connect.sh`: this one runs the real `bin/muse-gate` with `SSH_ORIGINAL_COMMAND`. On Windows there is nothing to
+test here, because Muse's computer runs Linux: tests/over_ssh.py has a real SSH server between the two.
 """
 import json
 import os
@@ -14,7 +15,7 @@ import sys
 import unittest
 from datetime import timedelta
 
-from support import SKILL, AccountTestCase, config, tasks
+from support import SKILL, WINDOWS, AccountTestCase, config, tasks
 
 HOOK = SKILL / "muse-side" / "hook.sh"
 GATE_WRAPPER = SKILL / "muse-side" / "gate"
@@ -37,12 +38,12 @@ silent() { printf 'silent\\t%s\\t%s\\n' "$1" "$2" >> "$HOOK_EVENTS"; }
 wake() { printf 'wake\\t%s\\t%s\\n' "$1" "$2" >> "$HOOK_EVENTS"; }
 """
 
-FAKE_MAC_SSH = """\
+FAKE_CONNECT = """\
 #!/bin/sh
 printf '%s\\n' "$*" >> "$HOOK_CALLS"
-[ -n "${FAKE_MAC_FAIL:-}" ] && exit 255
-[ -n "${FAKE_MAC_REFUSE:-}" ] && { printf 'refused: %s\\n' "$FAKE_MAC_REFUSE" >&2; exit 2; }
-[ -n "${FAKE_MAC_SAYS:-}" ] && { printf '%s\\n' "$FAKE_MAC_SAYS"; exit "${FAKE_MAC_CODE:-0}"; }
+[ -n "${FAKE_FAIL:-}" ] && exit 255
+[ -n "${FAKE_REFUSE:-}" ] && { printf 'refused: %s\\n' "$FAKE_REFUSE" >&2; exit 2; }
+[ -n "${FAKE_SAYS:-}" ] && { printf '%s\\n' "$FAKE_SAYS"; exit "${FAKE_CODE:-0}"; }
 SSH_ORIGINAL_COMMAND="$*" PYTHONPATH="$TEST_SITE" exec "$TEST_PYTHON" "$TEST_GATE" "$TEST_ACCOUNT"
 """
 
@@ -63,7 +64,7 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 """
 
-# Loaded via PYTHONPATH by the stand-in mac-ssh.sh so `bin/muse-gate` runs unmodified without sleeping 50 s.
+# Loaded via PYTHONPATH by the stand-in connect.sh so `bin/muse-gate` runs unmodified without sleeping 50 s.
 SITECUSTOMIZE = f"""\
 import os, sys
 sys.path.insert(0, {str(SKILL)!r})
@@ -73,6 +74,7 @@ if "TEST_WATCH_SECONDS" in os.environ:
 """
 
 
+@unittest.skipIf(WINDOWS, "Muse's computer runs Linux")
 class HookCase(AccountTestCase):
     def setUp(self):
         super().setUp()
@@ -84,15 +86,14 @@ class HookCase(AccountTestCase):
         self.site.mkdir()
         (self.site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
 
-        # Install the real muse-side/gate and the stand-in mac-ssh.sh at the paths that Muse uses.
-        (self.home / "workspace" / "muse-subagent").mkdir(parents=True)
-        (self.home / "workspace" / "ssh-mac").mkdir(parents=True)
-        self.gate_bin = self.home / "workspace" / "muse-subagent" / "gate"
+        # Install the real muse-side/gate and the stand-in connect.sh at the paths that Muse uses.
+        folder = self.home / "workspace" / "muse-subagent"
+        folder.mkdir(parents=True)
+        self.gate_bin, connect = folder / "gate", folder / "connect.sh"
         shutil.copy(GATE_WRAPPER, self.gate_bin)
-        self.gate_bin.chmod(0o755)
-        self.mac_ssh = self.home / "workspace" / "ssh-mac" / "mac-ssh.sh"
-        self.mac_ssh.write_text(FAKE_MAC_SSH, encoding="utf-8")
-        self.mac_ssh.chmod(0o755)
+        connect.write_text(FAKE_CONNECT, encoding="utf-8")
+        for path in (self.gate_bin, connect):
+            path.chmod(0o755)
 
         self.runtime = self.home / "runtime.sh"
         self.runtime.write_text(RUNTIME, encoding="utf-8")
@@ -178,26 +179,26 @@ class HookTests(HookCase):
         self.assertTrue((self.root / "inbox" / "task-one").is_dir())
 
     def test_owner_computer_away_is_silent(self):
-        self.run_hook(FAKE_MAC_FAIL="1")
+        self.run_hook(FAKE_FAIL="1")
         self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
         self.assertFalse((self.root / ".alive").exists())
 
     def test_a_refusal_is_silent_and_does_not_wake(self):
-        self.run_hook(FAKE_MAC_REFUSE="your owner's computer has no Muse account called 'muse-2'")
+        self.run_hook(FAKE_REFUSE="your owner's computer has no Muse account called 'muse-2'")
         self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
 
     def test_an_answer_that_did_not_come_whole_wakes_nobody(self):
         """A connection that breaks in the middle of an answer: ssh exits with 255."""
         for text in ("wake: A task is ready. Run: ~/workspace/muse-subagent/ga", "wake: ", "wake", "silent: no"):
             with self.subTest(text=text):
-                self.run_hook(FAKE_MAC_SAYS=text, FAKE_MAC_CODE="255")
+                self.run_hook(FAKE_SAYS=text, FAKE_CODE="255")
                 self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
                 self.events.unlink()
 
     def test_an_answer_it_does_not_know_wakes_nobody(self):
         for text in ("wake", "wake: ", "Wake: up", "waken: up", "silent", "silent: ", "Last login: today\nwake: up"):
             with self.subTest(text=text):
-                self.run_hook(FAKE_MAC_SAYS=text)
+                self.run_hook(FAKE_SAYS=text)
                 self.assertEqual(self.one(), ("silent", "no answer from the owner's computer", {}))
                 self.events.unlink()
 
@@ -218,10 +219,10 @@ class HookTests(HookCase):
 
     def test_text_with_quotes_and_dollar_signs_is_not_expanded(self):
         tricky = "he said 'hi' and \"$HOME\" and $(touch pwned) and `touch pwned`"
-        self.run_hook(FAKE_MAC_SAYS="silent: " + tricky)
+        self.run_hook(FAKE_SAYS="silent: " + tricky)
         self.assertEqual(self.one(), ("silent", tricky, {}))
         self.events.unlink()
-        self.run_hook(FAKE_MAC_SAYS="wake: " + tricky)
+        self.run_hook(FAKE_SAYS="wake: " + tricky)
         self.assertEqual(self.one(), ("wake", tricky, {}))
         self.assertEqual([str(path) for path in self.home.rglob("pwned")], [])
 

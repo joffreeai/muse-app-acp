@@ -32,7 +32,8 @@ One call is one verb. The gate reads it from `$SSH_ORIGINAL_COMMAND`. Anything e
 | The files that go with a message | 1 GiB together, 1000 files |
 | One file from Muse | 1 GiB |
 | The files from Muse, for one task | 2 GiB together, 1000 files |
-| A path in `in/` or `out/` | 255 bytes, 8 levels, no `..`, no symlink. Two names must differ in more than capital letters: on most Macs they are one file |
+| A path in `in/` or `out/` | 255 bytes, 8 levels, no `..`, no symlink. Two names must differ in more than capital letters: on most Macs and on Windows they are one file |
+| The same on Windows | Also only names that a file can have there: no `:`, `?` or `*`, say, no dot or space at the end, and not `nul` or `con`. The whole path has 259 characters at most. And from Muse no file that Windows [acts on by itself](security.md#what-comes-back), such as `.lnk`, `.url` or `desktop.ini` |
 | The name of a file from Muse | Also no quote, `$`, backtick or backslash. It may go into a later task, where Muse writes the name in a command |
 | A run of Muse's agent | Muse ends it after 10 minutes. It counts as over 660 seconds after its claim |
 | Runs for one task | 6 |
@@ -46,9 +47,9 @@ One call is one verb. The gate reads it from `$SSH_ORIGINAL_COMMAND`. Anything e
 
 All of it is in [`muse-side/`](../muse-side):
 
-- `setup-message.md`: your first message to Muse. It holds `gate`, `mac-ssh.sh` and `proxy_connect.py`.
+- `setup-message.md`: your first message to Muse. It holds `gate`, `connect.sh` and `proxy_connect.py`.
 - `gate`: the program that calls the gate. It quotes each word, so that no file name can become a command.
-- `mac-ssh.sh` and `proxy_connect.py`: the SSH connection, through Muse's Tailscale connector, with your computer's host key pinned.
+- `connect.sh` and `proxy_connect.py`: the SSH connection, through Muse's Tailscale connector, with your computer's host key pinned.
 - `hook-message.md`: your third message to Muse. It holds the hook's settings, `hook.sh` and `charter.md`.
 - `hook.sh`: the hook, once a minute. It sends the allowance to `gate watch`, and wakes Muse's agent when the answer says so. An answer that did not come whole wakes nobody.
 - `charter.md`: what the agent is told when it is woken, and what a task may have it do.
@@ -56,7 +57,7 @@ All of it is in [`muse-side/`](../muse-side):
 
 ## A key that opens a shell
 
-If Muse has a key already that opens a shell on your computer, it can use the gate too. In `~/workspace/muse-subagent/gate` on Muse's computer, set `BEFORE` to the gate's path and the account's name:
+If Muse has a key already that opens a shell on your Mac or Linux computer, it can use the gate too. In `~/workspace/muse-subagent/gate` on Muse's computer, set `BEFORE` to the gate's path and the account's name:
 
 ```python
 BEFORE = [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"]
@@ -64,4 +65,4 @@ BEFORE = [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"]
 
 The path starts in your home folder. An absolute path works too, and `~` does not.
 
-[The line that `setup` prints](security.md#what-muse-can-do-on-your-computer) is better. Muse reads web pages, and a page may try to give it orders. A key that opens a shell can then run any command as you, and the restricted one can't.
+[The line that `allow` writes](security.md#what-muse-can-do-on-your-computer) is better. Muse reads web pages, and a page may try to give it orders. A key that opens a shell can then run any command as you, and the restricted one can't.

@@ -5,14 +5,14 @@
 import json
 import os
 import shutil
-import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PEM_HEAD, PEM_TAIL, SKILL, AccountTestCase, config, fake_key, paths
+from support import PEM_HEAD, PEM_TAIL, SKILL, WINDOWS, AccountTestCase, config, fake_key, paths, system
 from muse_subagent import keys
 
 
@@ -20,7 +20,9 @@ class PathRuleTests(unittest.TestCase):
     def test_paths_that_are_accepted(self):
         cases = {"a": ["a"], "a/b": ["a", "b"], "dir/sub/file.txt": ["dir", "sub", "file.txt"], ".hidden": [".hidden"],
                  "with space/ü.txt": ["with space", "ü.txt"], "a.b.c": ["a.b.c"], "a" * 255: ["a" * 255],
-                 "/".join("d" * 8): ["d"] * 8, "é" * 127: ["é" * 127], "...": ["..."], "a;b$(c)`d`*": ["a;b$(c)`d`*"]}
+                 "/".join("d" * 8): ["d"] * 8, "é" * 127: ["é" * 127], "a;b$(c)`d`": ["a;b$(c)`d`"]}
+        if not WINDOWS:                                    # test_system.py has what is different there
+            cases.update({"...": ["..."], "a*b?.txt": ["a*b?.txt"], "nul": ["nul"]})
         for text, parts in cases.items():
             with self.subTest(path=text[:30]):
                 self.assertEqual(paths.split_relpath(text), parts)
@@ -54,10 +56,11 @@ class FileOperationTests(AccountTestCase):
     def test_open_regular_never_follows_a_symlink_or_opens_a_special_file(self):
         real = self.file("real.txt", b"real")
         os.symlink(real, self.home / "link.txt")
-        os.mkfifo(self.home / "pipe")
+        if not WINDOWS:
+            os.mkfifo(self.home / "pipe")
         with paths.open_regular(real) as stream:
             self.assertEqual(stream.read(), b"real")
-        for name in ("link.txt", "pipe", "."):
+        for name in ("link.txt", *([] if WINDOWS else ["pipe"]), "."):
             with self.subTest(name=name):
                 with self.assertRaises(paths.Refused):
                     paths.open_regular(self.home / name)
@@ -85,7 +88,7 @@ class FileOperationTests(AccountTestCase):
         self.assertEqual(paths.files_under(self.home / "none"), [], "a folder that is not there holds no files")
         for label, make in (("symlink to a file", lambda: os.symlink(self.home / "t" / "b.txt", self.home / "t" / "l")),
                             ("symlink to a folder", lambda: os.symlink(self.home / "t" / "a", self.home / "t" / "ld")),
-                            ("fifo", lambda: os.mkfifo(self.home / "t" / "pipe"))):
+                            *([] if WINDOWS else [("fifo", lambda: os.mkfifo(self.home / "t" / "pipe"))])):
             with self.subTest(label):
                 make()
                 with self.assertRaises(paths.Refused):
@@ -102,7 +105,7 @@ class FileOperationTests(AccountTestCase):
         with self.assertRaises(paths.Refused):
             paths.files_under(self.home / "d")
         shutil.rmtree(self.home / "d")
-        self.file("e/new\nline", b"1")
+        self.file("e/two\u2028lines", b"1")
         with self.assertRaises(paths.Refused):
             paths.files_under(self.home / "e")
 
@@ -111,7 +114,7 @@ class FileOperationTests(AccountTestCase):
         paths.atomic_write(target, b"first")
         paths.atomic_write(target, b"second")
         self.assertEqual(target.read_bytes(), b"second")
-        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        self.assertMode(target, 0o600)
         self.assertEqual(sorted(path.name for path in self.home.iterdir() if path.name != "muse-subagent-test"), ["f.txt"])
 
     def test_atomic_write_that_fails_keeps_the_old_file_and_leaves_no_temporary_file(self):
@@ -136,10 +139,10 @@ class FileOperationTests(AccountTestCase):
     def test_make_private_folders_makes_each_missing_level_with_mode_0700(self):
         paths.make_private_folders(self.home / "a" / "b" / "c")
         for level in ("a", "a/b", "a/b/c"):
-            self.assertEqual(stat.S_IMODE(os.stat(self.home / level).st_mode), 0o700, level)
+            self.assertMode(self.home / level, 0o700)
         (self.home / "open").mkdir(mode=0o755)
         paths.make_private_folders(self.home / "open" / "inner")
-        self.assertEqual(stat.S_IMODE(os.stat(self.home / "open").st_mode), 0o755, "a folder that is there keeps its mode")
+        self.assertMode(self.home / "open", 0o755)                        # a folder that is there keeps its mode
         paths.make_private_folders(self.home / "a")                       # nothing to do, and no error
 
     def test_front_matter_takes_each_key_from_its_first_line(self):
@@ -202,7 +205,7 @@ class AccountTests(AccountTestCase):
         (folder / "notes.txt").write_text("x")
         (folder / "empty-folder").mkdir()
         (folder / "Not An Id").mkdir()
-        (folder / "muse-link").symlink_to(root)
+        os.symlink(root, folder / "muse-link")
         self.assertEqual([one.name for one in config.all_accounts()], ["muse-1"])
         for name in ("notes.txt", "Not An Id", "muse-link", "../muse-tasks", "", None):
             self.assertIsNone(config.find_account(name), repr(name))
@@ -210,7 +213,7 @@ class AccountTests(AccountTestCase):
     def test_the_accounts_folder_may_be_a_symlink_to_another_disk(self):
         other = self.home / "other-disk"
         other.mkdir()
-        (self.home / "muse-tasks").symlink_to(other)
+        os.symlink(other, self.home / "muse-tasks")
         account = self.set_up("muse-1")
         self.assertTrue(account.is_set_up())
         self.assertTrue((other / "muse-1" / "inbox").is_dir())
@@ -220,13 +223,37 @@ class AccountTests(AccountTestCase):
         account = self.set_up("muse-1")
         (account.root / "claimed").rmdir()
         self.assertFalse(account.is_set_up())
-        (account.root / "claimed").symlink_to(account.root / "done")
+        os.symlink(account.root / "done", account.root / "claimed")
         self.assertFalse(account.is_set_up())
 
-    def test_a_program_is_named_by_its_real_path(self):
+    def test_a_program_is_started_by_its_real_path_and_a_python_when_it_needs_one(self):
+        python = getattr(sys, "_base_executable", None) or sys.executable
         for name in ("muse-subagent", "muse-gate"):
-            self.assertEqual(config.program(name), Path(os.path.realpath(SKILL / "bin" / name)))
-            self.assertTrue(os.access(config.program(name), os.X_OK))
+            script = os.path.realpath(SKILL / "bin" / name)
+            for there in (True, False):
+                with self.subTest(name=name, there=there), mock.patch.object(config, "is_new_enough", return_value=there):
+                    self.assertEqual(config.program(name), [script] if there and not WINDOWS else [python, script])
+            self.assertTrue(os.access(script, os.X_OK))
+
+    def test_a_command_for_the_shells_of_windows(self):
+        """PowerShell takes a curly quote for a straight one, and a line that begins with a quote for a text."""
+        names = ["C:/my work/Zoë", "C:/my work/Zoë O’Brien/it's", "‘a‚ ‛b", "x y", ""]
+        with mock.patch.object(system, "WINDOWS", True):
+            self.assertEqual(config.quoted(*names, r"C:\plain"), """'C:/my work/Zoë' "C:/my work/Zoë O’Brien/it's" "‘a‚ ‛b" 'x y' '' C:/plain""")
+            self.assertEqual(config.quoted("O'Brien's $5"), "'O''Brien''s $5'")
+            self.assertEqual([config.command(name, "mcp")[:3] for name in names[:2]], ["& '", '& "'])
+        if WINDOWS:
+            words = [sys.executable, "-c", "import sys; print(ascii(sys.argv[1:]))", *names[:-1]]          # PowerShell 5.1 drops an empty one
+            for shell in (["powershell", "-NoProfile", "-Command", config.command(*words)],
+                          [r"C:\Program Files\Git\bin\bash.exe", "-c", config.quoted(*words)]):
+                with self.subTest(shell):
+                    done = subprocess.run(shell, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                    self.assertEqual(done.stdout.strip(), ascii(names[:-1]), done.stderr)
+
+    def test_a_python_is_new_enough_when_it_runs_and_says_so(self):
+        self.assertTrue(config.is_new_enough(sys.executable))
+        self.assertFalse(config.is_new_enough(str(self.home / "no-python")))
+        self.assertFalse(config.is_new_enough(str(self.file("not-a-program", "x"))))
 
     def test_ids_are_matched_whole(self):
         self.assertTrue(config.is_id("muse-2"))
@@ -306,17 +333,66 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(comment, "muse-2")
 
     def test_the_authorized_keys_line(self):
-        line = keys.authorized_line("muse-2", "/opt/muse/bin/muse-gate", "AAAA", "muse-2-d")
+        line = keys.authorized_line(["/opt/muse/bin/muse-gate"], "muse-2", "AAAA", "muse-2-d")
         self.assertEqual(line, 'from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="/opt/muse/bin/muse-gate muse-2" ssh-ed25519 AAAA muse-2-d')
         self.assertNotIn("\n", line)
 
     def test_a_path_with_a_space_is_quoted_for_the_shell_and_a_path_with_a_quote_is_refused(self):
-        line = keys.authorized_line("muse-2", "/opt/my muse/bin/muse-gate", "AAAA", "c")
-        self.assertIn("command=\"'/opt/my muse/bin/muse-gate' muse-2\"", line)
+        line = keys.authorized_line(["/usr/bin/python3", "/opt/my muse/bin/muse-gate"], "muse-2", "AAAA", "c")
+        self.assertIn("command=\"/usr/bin/python3 '/opt/my muse/bin/muse-gate' muse-2\"", line)
         for bad in ('/opt/a"b/muse-gate', "/opt/a\\b/muse-gate", "/opt/a\nb/muse-gate", "/opt/it's/muse-gate"):
             with self.subTest(path=bad):
                 with self.assertRaises(paths.Refused):
-                    keys.authorized_line("muse-2", bad, "AAAA", "c")
+                    keys.authorized_line([bad], "muse-2", "AAAA", "c")
+
+    def test_the_line_for_windows_in_the_words_of_each_shell(self):
+        """sshd reads \\" as a quote. The forms are the ones that were measured on Windows 11 and on Windows Server 2025."""
+        words = [r"C:\Program Files\Python\python.exe", r"C:\Users\王\bin\muse-gate"]
+        line = keys.authorized_line(words, "muse-2", "AAAA", "c", "cmd")
+        self.assertIn(r""",command="\"C:\Program Files\Python\python.exe\" \"C:\Users\王\bin\muse-gate\" muse-2" ssh-ed25519 AAAA c""", line)
+        line = keys.authorized_line(words, "muse-2", "AAAA", "c", "powershell")
+        self.assertIn(r""",command="& \"C:\Program Files\Python\python.exe\" \"C:\Users\王\bin\muse-gate\" muse-2; exit $LASTEXITCODE" ssh-""", line)
+        for bad in (r"C:\100%\muse-gate", r"C:\$HOME\muse-gate", r"C:\a`b\muse-gate", 'C:\\a"b\\muse-gate', "C:\\a\u201db\\muse-gate",
+                    r"\\server\share\muse-gate", r"bin\muse-gate", "C:\\a\nb\\muse-gate"):
+            for shell in ("cmd", "powershell"):
+                with self.subTest(path=bad, shell=shell), self.assertRaises(paths.Refused):
+                    keys.authorized_line([words[0], bad], "muse-2", "AAAA", "c", shell)
+
+
+class ListOfKeysTests(unittest.TestCase):
+    """What becomes of the file with the keys that the SSH server takes."""
+    LINE = keys.authorized_line(["/opt/muse/bin/muse-gate"], "muse-2", "AAAA", "muse-2-d")
+
+    def added(self, before, line=LINE):
+        after = keys.with_line(before, line, "muse-2")
+        self.assertEqual(keys.with_line(after, line, "muse-2"), after, "a second time changes nothing")
+        return after
+
+    def test_the_line_comes_after_the_others_on_a_line_of_its_own(self):
+        line = self.LINE.encode() + b"\n"
+        for before, between in ((b"", b""), (b"ssh-rsa BBBB me\n", b""), (b"ssh-rsa BBBB me", b"\n"), (b"# mine\r\nssh-rsa BBBB me\r\n", b""),
+                                (b"\n\n", b""), (b"# caf\xe9\n", b"")):
+            with self.subTest(before=before):
+                self.assertEqual(self.added(before), before + between + line)
+
+    def test_the_line_takes_the_place_of_the_account_s_older_ones(self):
+        others = [b"ssh-rsa BBBB me", b'command="/opt/muse/bin/muse-gate muse-22" ssh-ed25519 EEEE muse-22']
+        older = [b'from="100.64.0.0/10",restrict,command="/usr/bin/muse-gate muse-2" ssh-ed25519 CCCC muse-2',
+                 b"command=\"/usr/bin/python3 '/a b/muse-gate' muse-2\" ssh-ed25519 CCCC muse-2",
+                 rb'command="\"C:\python.exe\" \"C:\bin\muse-gate\" muse-2" ssh-ed25519 AAAA muse-2',
+                 rb'command="& \"C:\python.exe\" \"C:\bin\muse-gate\" muse-2; exit $LASTEXITCODE" ssh-ed25519 AAAA muse-2']
+        for number, line in enumerate(older):
+            with self.subTest(line=line):
+                self.assertEqual(self.added(b"\n".join([others[0], line, others[1], b""])), b"\n".join([others[0], self.LINE.encode(), others[1], b""]))
+        self.assertEqual(self.added(b"\n".join([others[0], *older, others[1], b""])), b"\n".join([others[0], self.LINE.encode(), others[1], b""]))
+
+    def test_a_key_that_is_there_for_something_else_is_refused(self):
+        """The SSH server takes the first line that has a key: a line below it would do nothing, or that key would open more."""
+        for line in (b"ssh-ed25519 AAAA me", b'restrict,command="/opt/muse/bin/muse-gate muse-1" ssh-ed25519 AAAA muse-1', b"ssh-ed25519 AAAA\r"):
+            with self.subTest(line=line), self.assertRaisesRegex(paths.Refused, "for something else"):
+                self.added(line + b"\n")
+        commented = b"# ssh-ed25519 AAAA me\n"
+        self.assertEqual(self.added(commented), commented + self.LINE.encode() + b"\n")
 
 
 if __name__ == "__main__":

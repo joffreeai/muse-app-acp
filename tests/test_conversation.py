@@ -4,7 +4,6 @@
 """
 import json
 import os
-import stat
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -37,7 +36,7 @@ class ConversationCase(AccountTestCase):
         self.talk.told(task)
 
     def text_of(self, task):
-        return (self.muse.root / "inbox" / task["id"] / "task.md").read_text().split("---\n\n", 1)[1]
+        return (self.muse.root / "inbox" / task["id"] / "task.md").read_text(encoding="utf-8").split("---\n\n", 1)[1]
 
     def inputs_of(self, task):
         return {name: Path(path).read_text() for name, path, _ in tasks.files_in(self.muse.root / "inbox" / task["id"] / "in")}
@@ -150,7 +149,7 @@ class RecordTests(ConversationCase):
         self.assertFalse(self.muse.threads.exists())
         self.send("Hello")
         self.assertEqual([path.name for path in self.muse.threads.iterdir()], ["session-one.json"])
-        self.assertEqual(stat.S_IMODE(os.stat(self.talk.path).st_mode), 0o600)
+        self.assertMode(self.talk.path, 0o600)
 
     def test_a_conversation_that_is_loaded_again_goes_on(self):
         task = self.send("Hello")

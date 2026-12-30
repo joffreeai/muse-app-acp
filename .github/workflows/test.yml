@@ -13,7 +13,7 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +25,13 @@ jobs:
             python: "3.12"
           - os: ubuntu-latest
             python: "3.15"
+          - os: windows-2025
+            python: "3.9"
+          - os: windows-2025
+            python: "3.15"
+          # Windows 11, which GitHub has only for ARM processors: Python has builds for these from 3.11 on.
+          - os: windows-11-arm
+            python: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,12 +47,26 @@ jobs:
           python --version
           python -m unittest discover -s tests -p "test_*.py" -v
 
+      - name: Start the SSH server of Linux
+        if: runner.os == 'Linux'
+        run: sudo systemctl start ssh
+
+      - name: Start the SSH server of Windows
+        if: runner.os == 'Windows'
+        run: |
+          $server = Get-WindowsCapability -Online -Name OpenSSH.Server*
+          if ($server.State -ne 'Installed') { Add-WindowsCapability -Online -Name $server.Name }
+          Start-Service sshd
+
+      - name: Do a task over SSH
+        run: python tests/over_ssh.py
+
   # One Mac for every Python, and an Intel one: GitHub is often short of the others, and cancels a job that gets none.
   # The name has no image in it, because the branch's rule asks for this check by its name.
   test-macos:
     name: macOS / every Python
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,3 +90,9 @@ jobs:
 
       - name: Run tests on Python 3.15
         run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Start the SSH server
+        run: sudo launchctl load -w /System/Library/LaunchDaemons/ssh.plist
+
+      - name: Do a task over SSH
+        run: /usr/bin/python3 tests/over_ssh.py

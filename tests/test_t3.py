@@ -9,11 +9,12 @@ import time
 import unittest
 from unittest import mock
 
-from support import AccountTestCase, t3
+from support import WINDOWS, AccountTestCase, t3
 
 RUN, EARLIER = "run:thread:made-up:ordinal:2", "run:thread:made-up:ordinal:1"
 WORDS = "Close the issue."
-SAVED = '[Attached {} "{}" is saved at: /home/you/.t3/userdata/attachments/made-up{}]'
+HOME = r"C:\Users\you\.t3\userdata\attachments\made-up" if WINDOWS else "/home/you/.t3/userdata/attachments/made-up"
+SAVED = '[Attached {} "{}" is saved at: ' + HOME + '{}]'
 
 
 def message(text=WORDS, writer="user", run=RUN, kind="user_message", cut=False):

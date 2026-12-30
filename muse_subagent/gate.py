@@ -1,6 +1,7 @@
 """muse-gate: the only thing on the owner's computer that Muse uses.
 
-Muse's SSH key starts it, as one line in `~/.ssh/authorized_keys` that `muse-subagent setup` prints:
+Muse's SSH key starts it, as one line in the SSH server's list of keys, `~/.ssh/authorized_keys`, that `muse-subagent allow`
+writes:
 
     from="<Tailscale's addresses>",restrict,command="<path of bin/muse-gate> muse-2" ssh-ed25519 AAAA... muse-2-2026-01-15
 
@@ -33,20 +34,21 @@ A refusal never names a folder of this computer, so that a stolen key learns not
 
 Python 3.9 standard library only. Tests: tests/test_gate.py.
 """
-import fcntl
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import re
-import select
 import shlex
 import stat
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
-from . import allowance, config, paths, runs, tasks
-from .paths import Refused, CHUNK, check_id, clean, mark_touched, real_folder, split_relpath
+from . import allowance, config, paths, runs, system, tasks
+from .paths import CHUNK, Refused, check_id, clean, make_private_folders, mark_touched, real_folder, split_relpath
 
 REFUSED = 2
 ERROR = 1
@@ -70,16 +72,34 @@ class NotWhole(Exception):
 
 
 class Incoming:
-    """What Muse sends, as it comes. A connection can hang without an end, and its call would keep the room of a whole file."""
+    """What Muse sends, as it comes. A connection can hang without an end, and its call would keep the room of a whole file.
+    So a thread reads it, and `read` waits for that one no longer than SILENCE_MAX."""
 
     def __init__(self, handle):
-        self.handle = handle
+        self.handle, self.pieces, self.piece, self.reader = handle, queue.Queue(4), None, None
+
+    def _take_in(self):
+        piece = b"-"
+        while piece:
+            try:
+                piece = os.read(self.handle, CHUNK)
+            except OSError:                             # the connection broke: that is an end too, and `receive` counts the bytes
+                piece = b""
+            self.pieces.put(piece)
 
     def read(self, size):
         """At most `size` bytes, and none at the end."""
-        if not select.select([self.handle], [], [], SILENCE_MAX)[0]:
-            raise NotWhole(f"nothing came for {SILENCE_MAX} seconds, so nothing was kept: send it again")
-        return os.read(self.handle, size)
+        if self.reader is None:
+            self.reader = threading.Thread(target=self._take_in, daemon=True)
+            self.reader.start()
+        if self.piece is None:
+            try:
+                self.piece = self.pieces.get(timeout=SILENCE_MAX)
+            except queue.Empty:
+                raise NotWhole(f"nothing came for {SILENCE_MAX} seconds, so nothing was kept: send it again") from None
+        piece, rest = self.piece[:size], self.piece[size:]
+        self.piece = rest or (None if piece else b"")   # after the end, there is nothing more to wait for
+        return piece
 
 
 class Gate:
@@ -111,10 +131,10 @@ class Gate:
 
     def claimed(self, task_id):
         """The folder of a task that Muse has."""
-        self.queue_folder("claimed")
-        if not os.path.lexists(self.root / "claimed" / task_id):
+        task = self.queue_folder("claimed") / task_id
+        if not os.path.lexists(task) or runs.ended(real_folder(task, "claimed task")):
             raise Refused("you do not have this task: it has ended, or was taken back. End your run")
-        return real_folder(self.root / "claimed" / task_id, "claimed task")
+        return task
 
     # --- what comes on stdin
 
@@ -167,11 +187,9 @@ class Gate:
             """The connection hung, or this computer slept: a wake would be lost, and a heartbeat would be a lie."""
             return time.time() - asked > TOO_LATE
 
-        lock = os.open(self.root / ".watch.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        lock = system.open_file(self.root / ".watch.lock", os.O_RDWR | os.O_CREAT)
         try:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
+            if not system.lock(lock, wait=False):
                 return self.answer("silent", "the last check is still going")
             if too_late():
                 return self.answer("silent", "the question came too slowly")
@@ -264,14 +282,13 @@ class Gate:
         task = self.claimed(task_id)
         path = paths.walk_to_file(task / "in", parts)
         mark_touched(task)
-        total = 0
-        with paths.open_regular(path, "input file") as stream:
-            while True:
+        total, chunk = 0, b"-"
+        while chunk:                                    # not open while Muse takes a piece: on Windows, the task could not end then
+            with paths.open_regular(path, "input file") as stream:
+                stream.seek(total)
                 chunk = stream.read(CHUNK)
-                if not chunk:
-                    break
-                self.stdout.write(chunk)
-                total += len(chunk)
+            self.stdout.write(chunk)
+            total += len(chunk)
         self.flush()
         self.log["bytes"] = str(total)
 
@@ -283,51 +300,60 @@ class Gate:
         parts = below("out", args[1])
         if paths.UNSAFE_RE.search(args[1]):             # a later task may get this file, and write the name between quotes
             raise Refused("a quote, a `$` or a backslash is in the path: give this file another name")
+        if system.acts_alone(parts[-1]):
+            raise Refused("on your owner's computer, Windows acts on a file of this kind before anybody opens it. If your owner needs "
+                          "what is in it, send that as a text")
         size = self.size_given(args[2])
         with runs.locked(self.root):                    # what could stand in the way is found before a byte is read
-            temp, handle = self.make_room(self.claimed(task_id), parts, size)
+            temp, stream = self.make_room(self.claimed(task_id), parts, size)
         digest = hashlib.sha256()
+
+        def keep(chunk):
+            self.still_wanted(task_id, stream, size)
+            digest.update(chunk)
+            stream.write(chunk)
         try:
-            with os.fdopen(handle, "wb") as stream:
-                def keep(chunk):
-                    self.still_wanted(task_id, temp)
-                    digest.update(chunk)
-                    stream.write(chunk)
+            with stream:
                 self.receive(size, keep)
-            with runs.locked(self.root):
-                task = self.still_wanted(task_id, temp)
-                folder = self.output_folder(task / "out", parts[:-1])
-                os.replace(temp, folder / parts[-1])    # the file arrives whole, or not at all
-                mark_touched(task)
+                with runs.locked(self.root):
+                    task = self.still_wanted(task_id, stream, size)
+                    stream.truncate(size)
+                    stream.close()                      # Windows moves no open file
+                    system.mark_as_download(temp)
+                    folder = self.output_folder(task / "out", parts[:-1])
+                    system.patiently(os.replace, temp, folder / parts[-1])         # the file arrives whole, or not at all
+                    mark_touched(task)
         except BaseException:
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+            with runs.locked(self.root):                # a call that counts the files on their way never meets one that goes
+                paths.remove(temp)
             raise
         self.say(f"put={args[1]} bytes={size} sha256={digest.hexdigest()} cancel={self.cancelled(task)}")
 
-    def still_wanted(self, task_id, temp):
-        """The task's folder, while Muse has the task and no later call sends the same file."""
+    def still_wanted(self, task_id, stream, size):
+        """The task's folder, while Muse has the task and no later call sends the same file: that one empties this one's."""
         task = self.claimed(task_id)
-        if not os.path.lexists(temp):
+        if os.fstat(stream.fileno()).st_size != size + 1:
             raise Refused("a later call sends this file: leave it to that one")
         return task
 
     def make_room(self, task, parts, size):
         """Check that a file of this size may go to out/<parts>, and open a temporary file for it that has its size already:
-        so files that come at the same moment count in full. Returns the temporary file's path and its open handle."""
+        so files that come at the same moment count in full. It is one byte longer, which no byte that comes makes it
+        (`still_wanted`). Returns the temporary file's path and its open stream."""
         self.check_output_path(task / "out", parts)
-        scratch = self.scratch_folder(task)
+        paths.check_length(task.joinpath("out", *parts))
+        scratch = runs.on_their_way(self.root, task.name)
+        make_private_folders(scratch)
+        real_folder(scratch, "scratch folder")
         wanted = "/".join(parts)
         tag, sizes, earlier = tag_of(wanted), {}, []
         for relative, _, length in paths.files_under(task / "out", "the task's output files"):
-            if relative != wanted and paths.one_name(relative) == paths.one_name(wanted):       # one file, on the disk of a Mac
+            if relative != wanted and paths.one_name(relative) == paths.one_name(wanted):       # one file, on a Mac and on Windows
                 raise Refused(f"out/{relative} is there already, and only capital letters tell the two apart: give this file another name")
             sizes[tag_of(relative)] = length
         for name, path, length in paths.files_under(scratch, "the files on their way"):
             coming = name[1:17]
-            sizes[coming] = max(length, sizes.get(coming, 0))
+            sizes[coming] = max(length - 1, sizes.get(coming, 0))
             if coming == tag:
                 earlier.append(path)
         sizes.pop(tag, None)                            # the file takes the place of its older version
@@ -338,13 +364,14 @@ class Gate:
             raise Refused("the task's output files are already over 2 GiB")
         if size > room:
             raise Refused(f"the file is over {room} bytes ({'1 GiB a file' if room == MAX_FILE else '2 GiB a task'})")
-        for path in earlier:                            # this file is sent again: the call that began it may hang for hours
+        for path in earlier:                            # this file is sent again: the call that began it may hang for a while
             os.truncate(path, 0)                        # frees the disk at once, though that call has the file open
-            os.unlink(path)
+            with contextlib.suppress(PermissionError):  # Windows leaves an open file there: that call removes it when it ends
+                os.unlink(path)
         temp = paths.temp_name(scratch, tag)
-        handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        os.ftruncate(handle, size)
-        return temp, handle
+        stream = os.fdopen(system.open_file(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb")
+        stream.truncate(size + 1)
+        return temp, stream
 
     def check_output_path(self, outputs, parts):
         """Refuse a path whose folders or file would be a symlink or the wrong kind."""
@@ -358,7 +385,7 @@ class Gate:
                 info = os.lstat(current)
             except FileNotFoundError:
                 return
-            if stat.S_ISLNK(info.st_mode):
+            if system.is_link(info):
                 raise Refused(f"a symlink is in the way: {clean(part)}")
             if number == len(parts) - 1:
                 if not stat.S_ISREG(info.st_mode):
@@ -375,21 +402,13 @@ class Gate:
             try:
                 info = os.lstat(current)
             except FileNotFoundError:
-                os.mkdir(current, 0o700)
+                os.mkdir(current, system.PRIVATE)
                 continue
-            if stat.S_ISLNK(info.st_mode):
+            if system.is_link(info):
                 raise Refused("a symlink is in the way of an output file")
             if not stat.S_ISDIR(info.st_mode):
                 raise Refused("a file is where a folder would go")
         return current
-
-    def scratch_folder(self, task):
-        """The task's own folder for files being written, so that a killed `put` leaves nothing in out/."""
-        scratch = task / ".tmp"
-        if os.path.lexists(scratch):
-            return real_folder(scratch, "scratch folder")
-        os.mkdir(scratch, 0o700)
-        return scratch
 
     def cancelled(self, task):
         return "yes" if os.path.lexists(task / "cancel") else "no"
@@ -412,7 +431,8 @@ class Gate:
             raise Refused(f"the result is over {MAX_RESULT} bytes: put the long part in a file, with `put`")
         place = runs.place_of(status)
         target = self.queue_folder(place) / task_id
-        if not os.path.lexists(self.root / "claimed" / task_id) and self.ended_with(target, status):
+        there = self.root / "claimed" / task_id
+        if self.ended_with(there if os.path.lexists(there) else target, status):
             self.say(f"finished={task_id} status={status} already=yes")           # a retry after a lost answer
             return
         self.claimed(task_id)
@@ -491,22 +511,18 @@ def field(value):
 
 def write_log(account, log, code):
     """One line per call. A log that cannot be written changes nothing: the verb's answer stands."""
+    line = (f"{config.iso()} verb={field(log['verb'])} id={field(log['id'])} relpath={field(log['relpath'])} "
+            f"bytes={field(log['bytes'])} exit={code}")
+    if log["note"]:
+        line += " note=" + json.dumps(clean(log["note"], 160), ensure_ascii=False)
     try:
-        path = account.log
-        try:
-            if os.lstat(path).st_size >= LOG_MAX:
-                os.replace(path, str(path) + ".1")
-        except FileNotFoundError:
-            pass
-        line = (f"{config.iso()} verb={field(log['verb'])} id={field(log['id'])} relpath={field(log['relpath'])} "
-                f"bytes={field(log['bytes'])} exit={code}")
-        if log["note"]:
-            line += " note=" + json.dumps(clean(log["note"], 160), ensure_ascii=False)
-        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-        try:
-            os.write(handle, (line + "\n").encode("utf-8", "replace"))
-        finally:
-            os.close(handle)
+        with runs.locked(account.root):                 # two calls that write at once would lose a line on Windows
+            with contextlib.suppress(FileNotFoundError, PermissionError):          # Windows moves no log that somebody reads now
+                if os.lstat(account.log).st_size >= LOG_MAX:
+                    os.replace(account.log, str(account.log) + ".1")
+            handle = system.open_file(account.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            with os.fdopen(handle, "wb") as stream:
+                stream.write((line + "\n").encode("utf-8", "replace"))
     except Exception:
         pass
 
@@ -537,13 +553,13 @@ def run(name, raw_command, stdin, stdout, stderr, words=None):
             code = ERROR
             log["note"] = str(error)
             stderr.write(f"error: {error}\n")
-        except BrokenPipeError:
-            code = ERROR
-            log["note"] = "the client went away"
         except OSError as error:
             code = ERROR
-            log["note"] = f"{error.__class__.__name__}: {error.strerror or error}"
-            stderr.write(f"error: {error.strerror or error.__class__.__name__}\n")
+            if system.is_gone(error):
+                log["note"] = "the client went away"
+            else:
+                log["note"] = f"{error.__class__.__name__}: {error.strerror or error}"
+                stderr.write(f"error: {error.strerror or error.__class__.__name__}\n")
         except Exception as error:            # a bug: say so, and leave no traceback with paths for Muse
             code = ERROR
             log["note"] = f"internal error: {error.__class__.__name__}"
@@ -554,16 +570,15 @@ def run(name, raw_command, stdin, stdout, stderr, words=None):
 
 
 def main(argv):
-    stdin, stdout, stderr = Incoming(sys.stdin.fileno()), sys.stdout.buffer, sys.stderr
-    if not argv:
-        stderr.write("refused: the gate is started with an account's name\n")
-        return REFUSED
+    """One call, as sshd starts it. Returns the exit code."""
+    code, command = REFUSED, os.environ.get("SSH_ORIGINAL_COMMAND")
     try:
-        return run(argv[0], os.environb.get(b"SSH_ORIGINAL_COMMAND"), stdin, stdout, stderr, words=argv[1:])
-    except BrokenPipeError:
-        try:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-        except OSError:
-            pass
-        return ERROR
+        if argv:
+            code = run(argv[0], None if command is None else os.fsencode(command), Incoming(sys.stdin.fileno()), sys.stdout.buffer,
+                       sys.stderr, words=argv[1:])
+        else:
+            sys.stderr.write("refused: the gate is started with an account's name\n")
+        sys.stderr.flush()
+    except OSError:                                     # nobody listens any more
+        code = ERROR
+    return code

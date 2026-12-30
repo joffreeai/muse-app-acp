@@ -13,14 +13,12 @@ both while it holds the queue's lock (`locked`).
 Python 3.9 standard library only. Tests: tests/test_runs.py.
 """
 import contextlib
-import fcntl
 import math
 import os
 import shutil
-import stat
 from pathlib import Path
 
-from . import config, paths
+from . import config, paths, system
 from .paths import Refused, atomic_write, task_folders
 
 RUN_LIMIT = 600                    # Muse stops a run this many seconds after it starts
@@ -35,9 +33,9 @@ RECORD_MAX = 1 << 16
 @contextlib.contextmanager
 def locked(root):
     """Hold the queue's lock. Nobody waits for Muse while they hold it, and it is never taken twice."""
-    handle = os.open(Path(root) / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    handle = system.open_file(Path(root) / ".lock", os.O_RDWR | os.O_CREAT)
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        system.lock(handle)
         yield
     finally:
         os.close(handle)
@@ -85,7 +83,7 @@ class Runs:
 
 def note(task, word):
     """Add a line to the task's file `runs`."""
-    handle = os.open(Path(task) / "runs", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    handle = system.open_file(Path(task) / "runs", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
     with os.fdopen(handle, "wb") as stream:
         stream.write(f"{config.iso()} {word}\n".encode())
 
@@ -116,17 +114,40 @@ def place_of(status):
     return "done" if status in config.ENDED_IN_DONE else "failed"
 
 
-def close(root, task, status, result):
-    """Write how a task ended, drop what only the queue needed, and move the task to done/ or failed/."""
+def ended(task):
+    """The status of a task that has ended, but is not in done/ or failed/ yet (`put_away`). Else ''."""
+    word = (paths.read_text(Path(task) / "status", 64) or "").strip()
+    return word if word in config.STATUSES else ""
+
+
+def on_their_way(root, task_id):
+    """The folder for a task's output files while they come. It is not in the task's own folder: on Windows, a file that a
+    broken connection still has open would keep that one from being moved."""
+    return Path(root) / "tmp" / f"{task_id}.out"
+
+
+def write_end(task, status, result):
+    """Write how a task ended. With its status there, it has ended, wherever it is."""
     atomic_write(task / "result.md", result)
     atomic_write(task / "status", (status + "\n").encode())
-    for leftover in (task / "cancel", task / ".tmp"):
-        if os.path.lexists(leftover):
-            if stat.S_ISDIR(os.lstat(leftover).st_mode):
-                shutil.rmtree(leftover, ignore_errors=True)
-            else:
-                os.unlink(leftover)
-    os.rename(task, Path(root) / place_of(status) / task.name)
+
+
+def close(root, task, status, result):
+    """End a task: write how, drop what only the queue needed, and move it to done/ or failed/."""
+    write_end(task, status, result)
+    paths.remove(task / "cancel")
+    shutil.rmtree(on_their_way(root, task.name), ignore_errors=True)
+    put_away(root, task)
+
+
+def put_away(root, task, seconds=None):
+    """Move a task that has ended to done/ or failed/. On Windows, that can't be while another program has a file of it open,
+    such as a virus scanner or the user's own viewer. Then the task stays where it is, and each `settle` tries again."""
+    try:
+        system.patiently(os.rename, task, Path(root) / place_of(ended(task)) / task.name, seconds=seconds)
+    except PermissionError:
+        if not system.WINDOWS:
+            raise
 
 
 def end(root, place, task_id, status, reason):
@@ -144,6 +165,9 @@ def settle(root, now):
         for task_id in task_folders(root / place):
             task = root / place / task_id
             try:
+                if ended(task):
+                    put_away(root, task, seconds=0)
+                    continue
                 if place == "claimed":
                     over = why_over(task, now)
                 else:
@@ -159,6 +183,8 @@ def waiting(root):
     folder = Path(root) / "inbox"
     found = []
     for task_id in task_folders(folder):
+        if ended(folder / task_id):
+            continue
         try:
             found.append((os.lstat(folder / task_id / "task.md").st_mtime, task_id))
         except OSError:
@@ -172,6 +198,8 @@ def next_run(root, now, used_up=False):
     root = Path(root)
     settle(root, now)
     for task_id in task_folders(root / "claimed"):
+        if ended(root / "claimed" / task_id):
+            continue
         runs = Runs(root / "claimed" / task_id)
         if runs.working(now) or runs.starting(now):
             return None, "a task is being worked on"
@@ -185,7 +213,7 @@ def next_run(root, now, used_up=False):
         if used_up:
             return None, "the weekly allowance is used up, so the next task waits"
         task_id = ids[0]
-        os.rename(root / "inbox" / task_id, root / "claimed" / task_id)
+        system.patiently(os.rename, root / "inbox" / task_id, root / "claimed" / task_id)
     note(root / "claimed" / task_id, "woken")
     return task_id, Runs(root / "claimed" / task_id).wakes
 

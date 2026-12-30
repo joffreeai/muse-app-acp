@@ -18,6 +18,7 @@ The client's own tools and its MCP servers are not for Muse, which works on a co
 
 Python 3.9 standard library only. Tests: tests/test_acp.py.
 """
+import os
 import threading
 
 from . import __version__, config, follow, report, t3, tasks
@@ -222,6 +223,6 @@ def as_failure(error):
 
 def folder_of(params):
     folder = params.get("cwd")
-    if not isinstance(folder, str) or not folder.startswith("/"):
+    if not isinstance(folder, str) or not os.path.isabs(folder):
         raise Failure("cwd must be an absolute path", WRONG_PARAMS)
     return folder

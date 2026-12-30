@@ -94,7 +94,7 @@ When the text can't be read, the account counts as able to take a task.
   done/<task>/       a task that ended as done, blocked or cancelled: also result.md and status
   failed/<task>/     a task that ended as failed, expired or invalid
   threads/           which tasks belong together
-  tmp/               tasks that are being written
+  tmp/               tasks that are being written, and files that are on their way
   gate.log           one line for each call of the gate
   .alive             when Muse last asked for work
   status.json        the allowance
@@ -102,15 +102,15 @@ When the text can't be read, the account counts as able to take a task.
   STOP               make this file to stop the account
 ```
 
-A task moves from folder to folder by a rename, so nobody ever sees half a task. `muse-subagent` and `muse-gate` hold a lock (`.lock`) for the moment in which one of them looks at a task and changes it.
+A task moves from folder to folder by a rename, so nobody ever sees half a task. (On Windows, no folder can be renamed while a program has a file in it open. A task that has ended then waits in `claimed/` until the file is closed.) `muse-subagent` and `muse-gate` hold a lock (`.lock`) for the moment in which one of them looks at a task and changes it.
 
 ## The code
 
-Python 3.9, with nothing but its standard library.
+Python 3.9, with nothing but its standard library, for a Mac, Windows and Linux.
 
 | File | Holds |
 |---|---|
-| `bin/muse-subagent` | `mcp`, `acp`, `setup` and `status` (`muse_subagent/cli.py`) |
+| `bin/muse-subagent` | `mcp`, `acp`, `setup`, `message`, `allow` and `status` (`muse_subagent/cli.py`) |
 | `bin/muse-gate` | What Muse's key starts ([the gate](gate.md)) |
 | `muse_subagent/mcp.py` | The MCP server and its tools |
 | `muse_subagent/acp.py` | The ACP agent |
@@ -124,6 +124,8 @@ Python 3.9, with nothing but its standard library.
 | `muse_subagent/report.py` | The result, as text |
 | `muse_subagent/gate.py`, `muse_subagent/runs.py` | The six verbs, and the runs of a task |
 | `muse_subagent/allowance.py` | Reads the allowance |
-| `muse_subagent/keys.py`, `muse_subagent/paths.py`, `muse_subagent/config.py` | Muse's public key; safe file operations; names and limits |
+| `muse_subagent/connect.py`, `muse_subagent/keys.py` | Lets Muse's key in when you say yes, and writes the messages for Muse; the key, and its line |
+| `muse_subagent/paths.py`, `muse_subagent/config.py` | Safe file operations; names and limits |
+| `muse_subagent/system.py` | All that is different on Windows, such as names, links and open files |
 | `muse-side/` | What runs on Muse's computer: [the list](gate.md#what-runs-on-muses-computer) |
 | `tests/` | The tests |

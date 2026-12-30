@@ -17,7 +17,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from . import config, links
+from . import config, links, system
 from .paths import UNSAFE_RE, Refused, clean, one_name
 
 # What T3 Code puts around a request (v0.1.17 puts its instructions before it, v0.1.18 after it).
@@ -28,11 +28,12 @@ CONTEXTS = ("Context handoff (", "The preceding assistant response in this threa
 AFTER_CONTEXT = "\n\nUser message:\n"
 # What T3 Code itself says when an agent was cut off in the middle of its work.
 RESTARTED_RE = re.compile(r"Continue where you left off\.(?: Your last turn was cut short\b.*)?", re.S)
-ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]{1,50}) \"(?P<name>[^\n]{0,500}?)\" is saved at: (?P<path>/[^\n]{0,1500}?)"
+ATTACHED_RE = re.compile(r"^\[Attached (?P<kind>[^\n\"]{1,50}) \"(?P<name>[^\n]{0,500}?)\" is saved at: "
+                         rf"(?P<path>{system.ABSOLUTE}[^\n]{{0,1500}}?)"
                          r"(?: \(text extracted to: [^\n]{0,1500}\))?\]$", re.M)      # with limits: any text may stand here
 ATTACHMENTS_RE = re.compile(r".*/(?:userdata|dev)/attachments/[\w-]*[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[^/]*")
 RESULTS_RE = re.compile(r"[^/]+/(?:done|failed)/[^/]+/(?:in|out)/.+")
-TMP = "/tmp"
+TMP = () if system.WINDOWS else ("/tmp",)                  # beside the user's own temporary folder
 
 
 class Request:
@@ -52,7 +53,7 @@ class Request:
         self._folder, self._names, self._given = folder, {"before"}, {}      # in/before/ is for the files of earlier requests
         try:
             self.text = self._with_links(self._with_attachments(self.words))
-            given = [self._add(path, os.path.basename(path.rstrip("/"))) for path in files]
+            given = [self._add(path, os.path.basename(os.path.normpath(path))) for path in files]
             self.text += "\n\nInput files:\n" + "\n".join(f"- {name}" for name in given) if given else ""
         except Refused as error:
             self.refuse(error)
@@ -85,7 +86,7 @@ class Request:
         real = allowed(path, self._folder)
         if real not in self._given:
             info, name = os.lstat(real), UNSAFE_RE.sub("_", name).replace("/", "_").strip()
-            name = self._free("file" if name in ("", ".", "..") else name)
+            name = self._free("file" if name in ("", ".", "..") else system.as_name(name))
             if stat.S_ISDIR(info.st_mode):
                 for relative, source, size in visible_files(real):
                     free = self._free(f"{name}/{UNSAFE_RE.sub('_', relative)}")
@@ -144,22 +145,26 @@ def unwrapped(text):
 
 def allowed(path, folder):
     """The real path of a file or folder that may go to Muse. Else Refused, which says what to do instead."""
+    if system.is_elsewhere(path, folder):                  # first of all: only to look would sign in there
+        raise Refused(f"{path} is on another computer. If Muse needs it, copy it into the project's folder, and link the copy")
     if not os.path.exists(path):
-        raise Refused(f"there is no file {path}")
+        raise Refused(f"there is no file {path}. If Muse is to make it, do not list or link it: it comes back by itself")
     real, home = os.path.realpath(path), Path(os.path.realpath(Path.home()))
+    if os.path.basename(real).startswith("krb5cc"):        # Linux keeps it in /tmp, in plain sight
+        raise Refused(f"{path} signs its owner in, as a password does (it is a ticket of Kerberos), so it can't go to Muse")
     ours = os.path.realpath(config.accounts_folder()) + os.sep
-    if ATTACHMENTS_RE.fullmatch(real) or (real.startswith(ours) and RESULTS_RE.fullmatch(real[len(ours):])):
+    if ATTACHMENTS_RE.fullmatch(slashed(real)) or (real.startswith(ours) and RESULTS_RE.fullmatch(slashed(real[len(ours):]))):
         return real
-    folders = (*(() if in_hidden(folder) else (folder,)), tempfile.gettempdir(), TMP)
-    roots = [root for root in map(os.path.realpath, folders)
-             if not any(is_same(root, one) for one in (home, home / "Library", *home.parents))]       # they hold far more than one project
+    folders = (*(() if in_hidden(folder) else (folder,)), tempfile.gettempdir(), *TMP)
+    roots = [root for root in map(os.path.realpath, folders)                     # those left out hold far more than one project
+             if root != os.path.dirname(root) and not any(is_same(root, one) for one in (home, home / "Library", *home.parents))]
     project, hidden = os.path.realpath(folder) in roots, False
     where = "the project's folder or a temporary folder" if project else "a temporary folder"
     for root in roots:
         if (root + os.sep).startswith(real.rstrip(os.sep) + os.sep):
             raise Refused(f"{path} is a whole folder of work: link the files or folders in it that Muse needs")
         if real.startswith(root + os.sep):
-            if not any(part.startswith(".") for part in real[len(root) + 1:].split(os.sep)):
+            if not is_hidden_below(root, real):
                 return real
             hidden = True
     if hidden:
@@ -169,19 +174,32 @@ def allowed(path, folder):
     raise Refused(f"{why}, and what you link goes to Meta's servers. If Muse needs it, copy it into {where}, and link the copy")
 
 
+def slashed(path):
+    return path.replace(os.sep, "/")
+
+
+def is_hidden_below(root, path):
+    """Whether a path is hidden, or in a hidden folder, somewhere below the root."""
+    while path != root:
+        if system.is_hidden(path):
+            return True
+        path = os.path.dirname(path)
+    return False
+
+
 def in_hidden(folder):
     """Whether a folder is hidden, or in a hidden one, as ~/.ssh is. A Git checkout is not: T3 Code keeps its worktrees in ~/.t3."""
     folder = Path(os.path.realpath(folder))
     for one in (folder, *folder.parents):
         if (one / ".git").exists():
             return False
-        if one.name.startswith("."):
+        if system.is_hidden(one):
             return True
     return False
 
 
 def is_same(one, other):
-    """Whether two paths lead to one folder, however they are written: a Mac's disk takes `library` for `Library`."""
+    """Whether two paths lead to one folder, however they are written: a Mac and Windows take `library` for `Library`."""
     try:
         return os.path.samefile(one, other)
     except OSError:
@@ -194,11 +212,11 @@ def visible_files(folder):
 
     def visit(current, prefix):
         for entry in sorted(os.listdir(current)):
-            if entry.startswith("."):
-                continue
             path = os.path.join(current, entry)
+            if system.is_hidden(path):
+                continue
             info = os.lstat(path)
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISDIR(info.st_mode) and not system.is_link(info):
                 visit(path, f"{prefix}{entry}/")
             elif stat.S_ISREG(info.st_mode):
                 found.append((prefix + entry, path, info.st_size))

@@ -8,8 +8,8 @@ labels: setup-report
 ## Environment
 
 - **Client:** (Claude Code, Codex, T3 Code or another one, with its version)
-- **Computer:** (macOS 27, Ubuntu 24.04, ...)
-- **Python:** (`/usr/bin/python3 --version`)
+- **Computer:** (macOS 27, Windows 11, Ubuntu 26.04, ...)
+- **Python:** (`python3 --version`, or `python --version` on Windows)
 
 ## What worked
 

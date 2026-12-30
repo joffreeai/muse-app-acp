@@ -7,7 +7,6 @@ Muse's side of a task is done with the real gate (`self.gate`).
 import hashlib
 import json
 import os
-import stat
 import threading
 import time
 import unittest
@@ -188,7 +187,8 @@ class SubmitTests(TasksCase):
                                                            "deadline: 2026-01-16T05:11:02Z\nasked_by: agent\n---\n\nFirst line.\n\nSecond line.\n")
         self.assertEqual(os.listdir(self.root / "tmp"), [])
         self.assertTrue((self.home / "source" / "one").exists(), "files are copied, never moved")
-        self.assertEqual([stat.S_IMODE(os.stat(folder / name).st_mode) for name in ("", "task.md", "in/one")], [0o700, 0o600, 0o600])
+        for name, mode in (("", 0o700), ("task.md", 0o600), ("in/one", 0o600)):
+            self.assertMode(folder / name, mode)
 
     def test_muse_gets_what_was_submitted(self):
         data = os.urandom(3000) * 400

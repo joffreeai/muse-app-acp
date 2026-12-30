@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from support import AccountTestCase, Client, acp, config, gate, jsonrpc, runs, tasks
+from support import HOSTS, AccountTestCase, Client, acp, config, gate, jsonrpc, runs, tasks
 
 CONTINUE = "Continue where you left off. Your last turn was cut short, so a command may still be running."
 
@@ -98,7 +98,7 @@ class ProtocolTests(AgentCase):
     def test_an_account_that_is_not_set_up(self):
         client = self.connect(account="muse-9")
         self.assertEqual(client.call("initialize")["result"]["protocolVersion"], 1)
-        error = client.call("session/new", {"cwd": "/", "mcpServers": []})["error"]
+        error = client.call("session/new", {"cwd": str(self.home), "mcpServers": []})["error"]
         self.assertEqual(error["code"], jsonrpc.FAILED)
         self.assertIn("Muse account muse-9 can't be used: it is not set up", error["message"])
         self.assertIn("muse-subagent setup muse-9", error["message"])
@@ -107,8 +107,8 @@ class ProtocolTests(AgentCase):
         cases = {
             "an unknown method": ("session/load", {"sessionId": self.session}, jsonrpc.NO_METHOD),
             "an unknown conversation": ("session/prompt", {"sessionId": "session-none", "prompt": []}, acp.NO_SESSION),
-            "one that was never there": ("session/resume", {"sessionId": "session-none", "cwd": "/"}, acp.NO_SESSION),
-            "a name that is a path": ("session/resume", {"sessionId": "../../x", "cwd": "/"}, acp.NO_SESSION),
+            "one that was never there": ("session/resume", {"sessionId": "session-none", "cwd": str(self.home)}, acp.NO_SESSION),
+            "a name that is a path": ("session/resume", {"sessionId": "../../x", "cwd": str(self.home)}, acp.NO_SESSION),
             "a relative folder": ("session/new", {"cwd": "site"}, jsonrpc.WRONG_PARAMS),
             "no folder": ("session/new", {}, jsonrpc.WRONG_PARAMS),
         }
@@ -161,7 +161,7 @@ class TurnTests(AgentCase):
         self.gate_put(f"{task_id} out/voice.mp3", b"VOICE")
         self.gate_finish(f"{task_id} done", b"I made [voice.mp3](out/voice.mp3).")
         self.ended(number)
-        path = f"{self.root}/done/{task_id}/out/voice.mp3"
+        path = f"{self.root.as_posix()}/done/{task_id}/out/voice.mp3"
         self.assertEqual(self.client.said(), [f"I made [voice.mp3]({path}).\n\n![voice.mp3]({path})"])
 
     def test_the_tool_call_says_how_the_task_stands(self):
@@ -238,15 +238,15 @@ class TurnTests(AgentCase):
 
     def test_a_message_that_cannot_go(self):
         """The client gets the reason, Muse gets nothing, and the next message may build on it."""
-        error = self.client.answer(self.ask("Translate [this](/etc/hosts)."))["error"]
+        error = self.client.answer(self.ask(f"Translate [this]({HOSTS})."))["error"]
         self.assertEqual(error["code"], jsonrpc.FAILED)
-        self.assertIn("/etc/hosts is outside this project", error["message"])
+        self.assertIn(f"{os.path.normpath(HOSTS)} is outside this project", error["message"])
         self.assertEqual((self.tasks_in("inbox", "claimed", "failed"), self.client.updates), ([], []))
         self.file("site/copy.txt", "Hello")
         number = self.ask("Then use [the copy](copy.txt).")
         _, text = self.do()
-        self.assertIn("Translate [this](/etc/hosts).\n\n## What came of request 1: cancelled\n\nMuse did not get this task: /etc/hosts "
-                      "is outside this project", text)
+        self.assertIn(f"Translate [this]({HOSTS}).\n\n## What came of request 1: cancelled\n\nMuse did not get this task: "
+                      f"{os.path.normpath(HOSTS)} is outside this project", text)
         self.ended(number)
 
     def test_a_message_that_is_too_large_to_go(self):
@@ -448,7 +448,7 @@ class ComeBackTests(AgentCase):
         self.ask("Make a logo.")
         self.client.until("Waiting for Muse to take the task")
         self.come_back()
-        self.assertIn("error", self.client.answer(self.ask("See [this](/etc/hosts).")))
+        self.assertIn("error", self.client.answer(self.ask(f"See [this]({HOSTS}).")))
         number = self.ask(CONTINUE)
         self.do(result="A logo.")
         self.ended(number)
@@ -462,7 +462,7 @@ class ComeBackTests(AgentCase):
     def test_a_conversation_that_never_asked_anything_is_not_known(self):
         self.client.leave()
         self.client = self.connect()
-        self.assertEqual(self.client.call("session/resume", {"sessionId": self.session, "cwd": "/"})["error"],
+        self.assertEqual(self.client.call("session/resume", {"sessionId": self.session, "cwd": str(self.home)})["error"],
                          {"code": acp.NO_SESSION, "message": "this conversation is not known here", "data": {"sessionId": self.session}})
 
 

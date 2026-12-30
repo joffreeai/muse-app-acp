@@ -28,9 +28,11 @@ Start with `muse-subagent status`. It says how each account stands, and why it c
 
 | Muse says | Why | Do |
 |---|---|---|
-| `Permission denied (publickey)` | Nobody let the key in, the user name is not the right one, or the connection did not come through Tailscale. On Linux, also when others may write to your home folder | Step 5 of [Set up](setup.md) lets the key in, and step 6 gives the user name |
+| `Permission denied (publickey)` | Nobody let the key in, the user name is not the right one, or the connection did not come through Tailscale. On Linux, also when others may write to your home folder. On Windows Server, also when you are neither an administrator nor in the group `OpenSSH Users` | Step 5 of [Set up](setup.md) lets the key in, and step 6 gives the user name |
+| `Not allowed at this time`, or the connection closes at once | After some failed sign-ins, a new SSH server refuses an address for up to 10 minutes | Let the key in, as above, and wait |
 | `Connection timed out during banner exchange` | Your computer sleeps, is not connected to Tailscale, or its SSH server is off | Wake it, and run `muse-subagent message muse-1 address`: it says which of the two is off |
 | `Host key verification failed` | Your computer's host key is not the one that Muse knows | Stop. Compare the fingerprint yourself before Muse learns a new one |
+| `connection is not using a post-quantum key exchange algorithm` | The SSH server of Windows is older than this protection | Nothing: it is a warning, and the connection works |
 | `refused: your owner's computer has no Muse account called ...` | The name in the key's line has no folder | `muse-subagent setup <account>` |
 | `refused: another run has this task` | Muse started late, and a second run was woken meanwhile | Nothing: the other run does the task |
 | `error: only 1000 of 5000 bytes came` | The connection broke in the middle of a file | Nothing: Muse sends the file again |

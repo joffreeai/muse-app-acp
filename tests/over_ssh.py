@@ -176,8 +176,8 @@ class PlainMuse(Muse):
         return re.search(r"SHA256:\S+", shown).group(), b"Permission denied" not in first.stderr
 
     def words(self, script, *words, known="yes"):
-        options = {"StrictHostKeyChecking": known, "UserKnownHostsFile": (self.folder / "known_hosts").as_posix(), "HostKeyAlgorithms": "ssh-ed25519",
-                   "IdentitiesOnly": "yes", "BatchMode": "yes"}
+        options = {"StrictHostKeyChecking": known, "UserKnownHostsFile": f'"{(self.folder / "known_hosts").as_posix()}"',
+                   "HostKeyAlgorithms": "ssh-ed25519", "IdentitiesOnly": "yes", "BatchMode": "yes"}
         return ["ssh", *(f"-o{name}={value}" for name, value in options.items()), "-i", str(self.key), self.login,
                 *([shlex.join(words)] if script == "gate" else words)]
 

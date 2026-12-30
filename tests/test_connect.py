@@ -15,7 +15,7 @@ import types
 import unittest
 from unittest import mock
 
-from support import PEM_HEAD, PEM_TAIL, WINDOWS, AccountTestCase, FakeStdin, config, connect, fake_key, paths, system
+from support import PEM_HEAD, PEM_TAIL, WINDOWS, AccountTestCase, config, connect, fake_key, paths, system
 from muse_subagent import keys
 
 
@@ -39,7 +39,7 @@ class AllowTests(ConnectCase):
         super().setUp()
         self.keys, self.said, self.questions = self.home / ".ssh" / "authorized_keys", [], []
         (self.muse.root / "key.pub").write_text(fake_key())
-        for target, name, value in ((sys, "stdin", FakeStdin(terminal=True)), (connect, "say", lambda text="": self.said.append(text)),
+        for target, name, value in ((system, "is_terminal", lambda stream: True), (connect, "say", lambda text="": self.said.append(text)),
                                     (connect, "server_shell", lambda: "cmd" if WINDOWS else "sh"), (connect, "keys_file", lambda: (self.keys, False))):
             self.patch(target, name, value)
         self.line = keys.authorized_line(config.program("muse-gate"), "muse-2", fake_key().split()[1], "muse-2", connect.server_shell())
@@ -77,7 +77,7 @@ class AllowTests(ConnectCase):
 
     def test_only_somebody_at_a_terminal_can_do_it(self):
         """An agent has none, so it can't let anyone in by mistake."""
-        with mock.patch.object(sys, "stdin", FakeStdin("yes\n")):
+        with mock.patch.object(system, "is_terminal", lambda stream: stream is not sys.stdin):
             self.assertRefused("only the user lets Muse in. They open .*muse-subagent'? allow muse-2$", self.allow)
         self.assertEqual((self.questions, self.keys.exists()), ([], False))
 
@@ -182,7 +182,7 @@ class WindowsAccountTests(ConnectCase):
         self.assertEqual(connect.keys_file(), own)
 
     def test_an_administrator_needs_a_terminal_with_their_rights(self):
-        self.patch(sys, "stdin", FakeStdin(terminal=True))
+        self.patch(system, "is_terminal", return_value=True)
         self.patch(connect, "server_shell", return_value="cmd")
         self.patch(connect, "keys_file", return_value=(self.server / "administrators_authorized_keys", True))
         self.patch(connect, "is_elevated", return_value=False)
@@ -216,12 +216,12 @@ class WindowsAccountTests(ConnectCase):
             self.assertEqual(connect.server_shell(), "cmd", "none is set")
 
     def test_the_name_to_sign_in_with(self):
-        cases = {("Shawn", "LAPTOP-1", "LAPTOP-1"): "Shawn", ("Shawn", "laptop-1", "LAPTOP-1"): "Shawn", ("Shawn", "", "LAPTOP-1"): "Shawn",
-                 ("shawn", "CORP", "LAPTOP-1"): r"CORP\shawn"}
+        cases = {("Kim", "LAPTOP-1", "LAPTOP-1"): "Kim", ("Kim", "laptop-1", "LAPTOP-1"): "Kim", ("Kim", "", "LAPTOP-1"): "Kim",
+                 ("kim", "CORP", "LAPTOP-1"): r"CORP\kim"}
         for (name, domain, computer), expected in cases.items():
             with self.subTest(expected), mock.patch.dict(os.environ, {"USERNAME": name, "USERDOMAIN": domain, "COMPUTERNAME": computer}):
                 self.assertEqual(connect.user_name(), expected)
-        with mock.patch.dict(os.environ, {"USERNAME": "shawn", "USERDOMAIN": "AzureAD", "COMPUTERNAME": "LAPTOP-1"}):
+        with mock.patch.dict(os.environ, {"USERNAME": "Kim", "USERDOMAIN": "AzureAD", "COMPUTERNAME": "LAPTOP-1"}):
             self.assertRefused("Microsoft Entra ID", connect.user_name)
 
 
@@ -230,7 +230,7 @@ class AddressTests(ConnectCase):
 
     def setUp(self):
         super().setUp()
-        self.status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a:115c:a1e0::1", "100.100.0.1"]}, "AuthURL": "https://example.com/secret"}
+        self.status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a:115c:a1e0::1", "192.0.2.1"]}, "AuthURL": "https://example.com/secret"}
         self.settings, self.key, self.asked = {"shields-up": False, "ssh": False}, fake_key().split()[1], []
         self.scanned = {"127.0.0.1"}
         self.patch(connect.shutil, "which", return_value="/somewhere/tailscale")
@@ -248,10 +248,10 @@ class AddressTests(ConnectCase):
 
     def test_what_muse_needs(self):
         self.assertEqual(connect.message(self.muse, "address"), "Here is what you need to connect to my computer:\n- user name: me\n"
-                         f"- tailnet address: 100.100.0.1\n- fingerprint of its host key: {keys.fingerprint(base64.b64decode(self.key))}\n")
+                         f"- tailnet address: 192.0.2.1\n- fingerprint of its host key: {keys.fingerprint(base64.b64decode(self.key))}\n")
 
     def test_a_server_that_answers_on_the_tailnet_only(self):
-        self.scanned = {"100.100.0.1"}
+        self.scanned = {"192.0.2.1"}
         self.assertIn("SHA256:", connect.address())
 
     def test_a_tailscale_that_can_not_tell_its_settings(self):

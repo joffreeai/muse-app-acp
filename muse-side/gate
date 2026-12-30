@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""gate VERB [ARGUMENT...]: one request to the folder of tasks on your owner's computer, over the SSH connection of mac-ssh.sh."""
+"""gate VERB [ARGUMENT...]: one request to the folder of tasks on your owner's computer, over the SSH connection of connect.sh."""
 import os
 import shlex
 import sys
 
-MAC_SSH = os.path.expanduser("~/workspace/ssh-mac/mac-ssh.sh")
-# Empty for a key that can start only muse-gate. For a key that opens a shell: the path of muse-gate on your owner's
-# computer, and your name there, as in [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"].
+CONNECT = os.path.expanduser("~/workspace/muse-subagent/connect.sh")
+# Empty for a key that can start only muse-gate. For a key that opens a shell on a Mac or on Linux: the path of muse-gate
+# there, and your name, as in [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"].
 BEFORE = []
 
-os.execv(MAC_SSH, [MAC_SSH, shlex.join(BEFORE + sys.argv[1:])])
+os.execv(CONNECT, [CONNECT, shlex.join(BEFORE + sys.argv[1:])])

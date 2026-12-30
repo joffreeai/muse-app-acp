@@ -169,7 +169,7 @@ class WaitTests(McpCase):
         self.assertEqual(self.gate(f"get {task_id} in/art/logo.png").out, b"LOGO")
         self.gate_put(f"{task_id} out/voice.mp3", b"VOICE")
         self.gate_finish(f"{task_id} done", b"I made [voice.mp3](out/voice.mp3).")
-        path = f"{self.root}/done/{task_id}/out/voice.mp3"
+        path = f"{self.root.as_posix()}/done/{task_id}/out/voice.mp3"
         self.assertEqual(client.got(number), (f"Task {task_id}: done.\n\nSent: art/logo.png (4 bytes), script.txt (5 bytes)\n\n"
                                               f"I made [voice.mp3]({path}).\n\n![voice.mp3]({path})", False))
 
@@ -343,7 +343,7 @@ class TasksExtensionTests(McpCase):
         self.gate_finish(f"{task_id} done", b"A logo.")
         found = self.ended(client, task_id)
         self.assertEqual((found["status"], found["result"]["isError"]), ("completed", False))
-        path = f"{self.root}/done/{task_id}/out/logo.png"
+        path = f"{self.root.as_posix()}/done/{task_id}/out/logo.png"
         self.assertEqual(found["result"]["content"], [{"type": "text", "text": f"Task {task_id}: done.\n\nA logo.\n\n![logo.png]({path})"}])
 
     def stands(self, client, task_id):
@@ -423,7 +423,7 @@ class RefusedTests(McpCase):
     def test_files_that_may_not_go(self):
         self.file("site/.env", "SECRET")
         self.file("elsewhere/notes.txt", "x")
-        self.assertIn(f"{os.path.normpath(HOSTS)} is outside this project", self.refused(task="Read it.", files=[HOSTS]))
+        self.assertIn(f"{HOSTS} is outside this project", self.refused(task="Read it.", files=[HOSTS]))
         self.assertIn("is outside this project", self.refused(task="Read it.", files=["../elsewhere/notes.txt"]))
         self.assertIn("is hidden", self.refused(task="Read it.", files=[".env"]))
         self.assertIn("there is no file ", self.refused(task="Read it.", files=["none.txt"]))

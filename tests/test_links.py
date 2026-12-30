@@ -6,7 +6,7 @@ import os
 import time
 import unittest
 
-from support import HOSTS, AccountTestCase, links
+from support import HOSTS, AccountTestCase, links, system
 
 
 class LinksCase(AccountTestCase):
@@ -131,8 +131,9 @@ class NamedFilesTests(LinksCase):
 
 class WriteTests(LinksCase):
     def test_a_target_that_is_written_is_found_again(self):
-        for name in ("plain.txt", "with space.txt", "a(1).txt", "a((1.txt", "100%.txt", "50%20.txt", "<b>.txt", "back\\slash.txt", "講稿 二.txt",
-                     "tab\there.txt", "new\nline.txt", "#1.txt", "q?.txt", "a:12", "é ü.txt"):
+        names = ("plain.txt", "with space.txt", "a(1).txt", "a((1.txt", "100%.txt", "50%20.txt", "<b>.txt", "back\\slash.txt", "講稿 二.txt",
+                 "tab\there.txt", "new\nline.txt", "#1.txt", "q?.txt", "a:12", "é ü.txt")
+        for name in filter(system.is_name, names):
             with self.subTest(name=name):
                 path = self.file(f"project/{name}")
                 self.assertEqual(self.found(f"see [x]({links.target_for(path)}) and more"), [name])

@@ -51,7 +51,7 @@ def of_windows(name):
 def allow(account, answer=input):
     """Show the user the line that lets Muse in, and add it when they type yes."""
     again = config.command(*config.program("muse-subagent"), "allow", account.name)
-    if not sys.stdin.isatty():
+    if not system.is_terminal(sys.stdin):
         where = "PowerShell, as Git Bash gives this program no terminal" if system.WINDOWS else "a terminal"
         raise Refused(f"only the user lets Muse in. They open {where}, and run: {again}")
     if not account.is_set_up():

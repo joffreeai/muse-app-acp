@@ -175,7 +175,8 @@ class NameTests(unittest.TestCase):
             self.assertEqual((system.is_name(name), system.as_name(name)), (True, name))
 
     def test_a_path_that_is_too_long(self):
-        paths.check_length("/" + "a" * 400)                # on a Mac and on Linux, the limit is for other lengths
+        with mock.patch.object(system, "PATH_MAX", None):               # a Mac and Linux have limits for other lengths
+            paths.check_length("/" + "a" * 400)
         with mock.patch.object(system, "PATH_MAX", 259):
             paths.check_length("/folder/" + "a" * 251)
             for path in ("/folder/" + "a" * 252, "/" + "a" * 250 + "/b"):
@@ -246,6 +247,15 @@ class WindowsLinkTests(AccountTestCase):
         self.assertEqual(links.target_for(r"C:\site\logo.png"), "C:/site/logo.png")
         self.assertEqual(links.target_for(r"C:\my site\logo.png"), "<C:/my site/logo.png>")
         self.assertEqual(links.target_for(r"C:\site\100%.png"), "C:/site/100%25.png")
+
+
+class TerminalTests(unittest.TestCase):
+    def test_what_a_program_gets_as_its_input_from_an_agent_is_none(self):
+        """On Windows, Python itself calls the null device a terminal."""
+        code = f"import sys; sys.path.insert(0, {str(SKILL)!r}); from muse_subagent import system; print(system.is_terminal(sys.stdin))"
+        for stdin in (subprocess.DEVNULL, subprocess.PIPE):
+            done = subprocess.run([sys.executable, "-c", code], stdin=stdin, capture_output=True, text=True)
+            self.assertEqual(done.stdout, "False\n", done.stderr)
 
 
 class GoneTests(unittest.TestCase):

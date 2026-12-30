@@ -56,16 +56,6 @@ class Run:
         return self.text.splitlines()
 
 
-class FakeStdin:
-    """A stand-in for sys.stdin: bytes for `buffer`, and no terminal unless a test says so."""
-
-    def __init__(self, text="", terminal=False):
-        self.buffer, self.terminal = io.BytesIO(text.encode("utf-8")), terminal
-
-    def isatty(self):
-        return self.terminal
-
-
 class Client:
     """A client that starts `muse-subagent <command>` as a program of its own, and talks to it in JSON-RPC. `limits` are other
     values for `follow.py`, and `more` is code that the program runs first."""
@@ -199,7 +189,7 @@ class AccountTestCase(unittest.TestCase):
         """A task folder in an account's queue, with input files {relative path: bytes}."""
         folder = self.account(name).root / where / task_id
         (folder / "in").mkdir(parents=True)
-        (folder / "task.md").write_text(text, encoding="utf-8")
+        (folder / "task.md").write_bytes(text.encode("utf-8"))
         for relative, data in (inputs or {}).items():
             path = folder / "in" / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,10 +239,10 @@ class AccountTestCase(unittest.TestCase):
         """`finish <words>` with the result and its size."""
         return self.gate(f"finish {words} {len(result)}", result, **more)
 
-    def cli(self, *argv, terminal=False):
+    def cli(self, *argv):
         """One `muse-subagent` call, in this process."""
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", FakeStdin(terminal=terminal)):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", io.StringIO()):
             code = cli.main(list(argv))
         return Run(code, out.getvalue().encode("utf-8"), err.getvalue())
 

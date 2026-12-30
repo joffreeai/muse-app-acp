@@ -85,8 +85,8 @@ class Request:
         """Take a file or a folder along. Returns its path in the task."""
         real = allowed(path, self._folder)
         if real not in self._given:
-            info, name = os.lstat(real), system.as_name(UNSAFE_RE.sub("_", name).replace("/", "_").strip())
-            name = self._free("file" if name in ("", ".", "..") else name)
+            info, name = os.lstat(real), UNSAFE_RE.sub("_", name).replace("/", "_").strip()
+            name = self._free("file" if name in ("", ".", "..") else system.as_name(name))
             if stat.S_ISDIR(info.st_mode):
                 for relative, source, size in visible_files(real):
                     free = self._free(f"{name}/{UNSAFE_RE.sub('_', relative)}")

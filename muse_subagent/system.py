@@ -125,8 +125,18 @@ def is_gone(error):
     return isinstance(error, BrokenPipeError) or (WINDOWS and error.errno == errno.EINVAL and error.filename is None)
 
 
+def is_terminal(stream):
+    """Whether this is a terminal, with somebody in front of it. Python calls Windows' `NUL` one too, where all input ends."""
+    if not WINDOWS or not stream.isatty():
+        return stream.isatty()
+    import ctypes
+    from ctypes import wintypes
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+    return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(wintypes.DWORD())))
+
+
 def write_plainly():
     """Write UTF-8 and plain line ends to a pipe or a file. On Windows, Python would write another encoding there."""
     for stream in (sys.stdout, sys.stderr):
-        if WINDOWS and stream is not None and not stream.isatty():
+        if WINDOWS and stream is not None and not is_terminal(stream):
             stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")

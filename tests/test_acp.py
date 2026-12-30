@@ -161,7 +161,7 @@ class TurnTests(AgentCase):
         self.gate_put(f"{task_id} out/voice.mp3", b"VOICE")
         self.gate_finish(f"{task_id} done", b"I made [voice.mp3](out/voice.mp3).")
         self.ended(number)
-        path = f"{self.root}/done/{task_id}/out/voice.mp3"
+        path = f"{self.root.as_posix()}/done/{task_id}/out/voice.mp3"
         self.assertEqual(self.client.said(), [f"I made [voice.mp3]({path}).\n\n![voice.mp3]({path})"])
 
     def test_the_tool_call_says_how_the_task_stands(self):

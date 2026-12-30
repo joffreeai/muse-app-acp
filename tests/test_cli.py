@@ -132,7 +132,7 @@ class UsageTests(AccountTestCase):
     def test_a_name_that_is_none_is_refused(self):
         for command, *more in (["acp"], ["mcp"], ["allow"], ["message", "setup"]):
             with self.subTest(command):
-                run = self.cli(command, "../muse-1", *more, terminal=True)
+                run = self.cli(command, "../muse-1", *more)
                 self.assertEqual((run.code, run.out), (1, b""))
 
 

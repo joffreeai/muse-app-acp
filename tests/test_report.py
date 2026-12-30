@@ -20,7 +20,7 @@ class ReportCase(AccountTestCase):
         for name in files:
             self.file(f"muse-tasks/muse-2/done/task-one/out/{name}", "x" * 10)
         self.folder.mkdir(exist_ok=True)
-        (self.folder / "result.md").write_text(text)
+        (self.folder / "result.md").write_bytes(text.encode("utf-8"))
         (self.folder / "status").write_text(status)
         return report.write(tasks.Result(self.muse, "task-one"), notes)
 

@@ -64,22 +64,22 @@ check that you are connected and that your owner's computer is in the list. Note
 
 Your owner does their part here. Tell them what it is:
 
-1. Their computer is awake, and Tailscale on it is connected to the same tailnet with incoming connections allowed.
-2. Remote Login is on, for their own user only.
-3. They add your key to `~/.ssh/authorized_keys` as the one line that `muse-subagent setup` prints for your public key. That
-   line makes your key start the gate and nothing else.
-4. They send you three things: the **user name** to log in as, the **tailnet address** of their computer, and the
+1. Their computer is awake, its SSH server is on, and Tailscale on it is connected to the same tailnet with incoming
+   connections allowed.
+2. They let your key in with `muse-subagent allow`, after they compared its fingerprint with the one that you showed them.
+   Your key then starts the gate and nothing else.
+3. They send you three things: the **user name** to log in as, the **tailnet address** of their computer, and the
    **fingerprint of its host key**.
 
 Do not go on until you have all three. Keep using exactly the address you are given.
 
-## Step 4: install the helper files and the gate wrapper
+## Step 4: install the three helper files
 
-Make the folders `~/workspace/ssh-mac` and `~/workspace/muse-subagent`. Put the three files below in them, with the exact
-paths shown, character for character and with straight quotes, and make all three executable (`chmod +x`). In
-`mac-ssh.sh`, replace the two `REPLACE...` values with the user name and the address your owner sent.
+Make the folder `~/workspace/muse-subagent`. Put the three files below in it, character for character and with straight
+quotes, and make all three executable (`chmod +x`). In `connect.sh`, replace the two `REPLACE...` values with the user name
+and the address your owner sent, exactly as they are. A user name of Windows may hold a space or a backslash.
 
-`~/workspace/ssh-mac/proxy_connect.py`:
+`~/workspace/muse-subagent/proxy_connect.py`:
 
 ```python
 #!/usr/bin/env python3
@@ -169,24 +169,25 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-`~/workspace/ssh-mac/mac-ssh.sh`:
+`~/workspace/muse-subagent/connect.sh`:
 
 ```sh
 #!/bin/sh
 # Runs one command on the owner's computer: over the owner's tailnet, through Muse's proxy, with the host key pinned.
-# Usage: mac-ssh.sh '<command>'        ~/workspace/muse-subagent/gate calls it, as in: gate watch
+# Usage: connect.sh '<command>'        The script `gate` beside it calls it, as in: gate watch
 # Set the two lines below before the first use.
-OWNER_USER="REPLACE-WITH-THE-USER-NAME-ON-THE-OWNERS-COMPUTER"
-OWNER_ADDRESS="REPLACE-WITH-THE-OWNERS-TAILNET-ADDRESS"
+OWNER_USER='REPLACE-WITH-THE-USER-NAME-ON-THE-OWNERS-COMPUTER'
+OWNER_ADDRESS='REPLACE-WITH-THE-OWNERS-TAILNET-ADDRESS'
 
 case "$OWNER_USER$OWNER_ADDRESS" in
-  *REPLACE*) echo "mac-ssh.sh: set OWNER_USER and OWNER_ADDRESS first" >&2; exit 2 ;;
+  *REPLACE*) echo "connect.sh: set OWNER_USER and OWNER_ADDRESS first" >&2; exit 2 ;;
 esac
 
+here="$HOME/workspace/muse-subagent"
 exec ssh \
-  -o "ProxyCommand=$HOME/workspace/ssh-mac/proxy_connect.py %h %p" \
+  -o "ProxyCommand=$here/proxy_connect.py %h %p" \
   -o StrictHostKeyChecking=yes \
-  -o "UserKnownHostsFile=$HOME/workspace/ssh-mac/known_hosts" \
+  -o "UserKnownHostsFile=$here/known_hosts" \
   -o IdentitiesOnly=yes -i "$HOME/.ssh/id_ed25519" \
   -o BatchMode=yes -o ConnectTimeout=30 \
   -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
@@ -197,33 +198,33 @@ exec ssh \
 
 ```python
 #!/usr/bin/env python3
-"""gate VERB [ARGUMENT...]: one request to the folder of tasks on your owner's computer, over the SSH connection of mac-ssh.sh."""
+"""gate VERB [ARGUMENT...]: one request to the folder of tasks on your owner's computer, over the SSH connection of connect.sh."""
 import os
 import shlex
 import sys
 
-MAC_SSH = os.path.expanduser("~/workspace/ssh-mac/mac-ssh.sh")
-# Empty for a key that can start only muse-gate. For a key that opens a shell: the path of muse-gate on your owner's
-# computer, and your name there, as in [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"].
+CONNECT = os.path.expanduser("~/workspace/muse-subagent/connect.sh")
+# Empty for a key that can start only muse-gate. For a key that opens a shell on a Mac or on Linux: the path of muse-gate
+# there, and your name, as in [".agents/skills/muse-subagent/bin/muse-gate", "muse-1"].
 BEFORE = []
 
-os.execv(MAC_SSH, [MAC_SSH, shlex.join(BEFORE + sys.argv[1:])])
+os.execv(CONNECT, [CONNECT, shlex.join(BEFORE + sys.argv[1:])])
 ```
 
 ## Step 5: the first connection, and the host key
 
 `ssh-keyscan` cannot use a proxy command, so record the host key with one real connection. It uses `accept-new` this once.
-Replace `USER` and `ADDRESS`. The gate may refuse the command, or say `Permission denied`, if your owner has not added your
-key yet. That is fine here: the host key is exchanged before that, and this step only records it.
+Replace `USER` and `ADDRESS`. It may end with `refused: unknown verb`, or with `Permission denied` if your owner has not let
+your key in yet. Both are fine here: the host key is exchanged before that, and this step only records it.
 
 ```sh
-rm -f ~/workspace/ssh-mac/known_hosts
-ssh -o "ProxyCommand=$HOME/workspace/ssh-mac/proxy_connect.py %h %p" \
+rm -f ~/workspace/muse-subagent/known_hosts
+ssh -o "ProxyCommand=$HOME/workspace/muse-subagent/proxy_connect.py %h %p" \
   -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms=ssh-ed25519 \
-  -o "UserKnownHostsFile=$HOME/workspace/ssh-mac/known_hosts" \
+  -o "UserKnownHostsFile=$HOME/workspace/muse-subagent/known_hosts" \
   -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=30 \
-  USER@ADDRESS check < /dev/null
-ssh-keygen -lf ~/workspace/ssh-mac/known_hosts
+  'USER@ADDRESS' check < /dev/null
+ssh-keygen -lf ~/workspace/muse-subagent/known_hosts
 ```
 
 - The first tunnel request to that address needs your owner's approval, and it may show as a prompt to them. Wait. Do
@@ -231,7 +232,7 @@ ssh-keygen -lf ~/workspace/ssh-mac/known_hosts
 - The fingerprint that `ssh-keygen` prints, from `SHA256:` to the next space, must be **exactly** the one your owner sent.
   (The rest of the line names the host, and may differ.) If it is not, delete `known_hosts`, stop, and tell your owner. Do
   not run any command on a host you have not checked.
-- After they match, the wrapper's `StrictHostKeyChecking=yes` pins the key.
+- After they match, `StrictHostKeyChecking=yes` in `connect.sh` pins the key.
 
 ## Step 6: check the gate
 
@@ -252,13 +253,13 @@ up, with the date.
 
 ## If something goes wrong
 
-- *Connection timed out during banner exchange*: your owner's computer is asleep or off the tailnet, or Remote Login is
+- *Connection timed out during banner exchange*: your owner's computer is asleep or off the tailnet, or its SSH server is
   off. Ask your owner to check, and try again later.
-- *Permission denied (publickey)*: the key line is not in `authorized_keys` yet, or `~/.ssh` on their computer has the
-  wrong permissions. Ask your owner.
+- *Permission denied (publickey)*: your owner has not let your key in yet, or the user name is not the right one. Ask your
+  owner.
 - *Proxy CONNECT failed*: you have not joined the tailnet yet, the approval is pending, or the address is wrong. Run
   `/opt/hatch/bin/tailscale status` and use the address it shows.
 - *Host key verification failed*: stop. Your owner must confirm that their computer's host key changed on purpose.
 
-Your owner can cut your access at any time: by removing your line from `authorized_keys`, by deleting your device from
-the tailnet, or by turning Remote Login off.
+Your owner can cut your access at any time: by removing your key from the ones that their SSH server takes, by deleting your
+device from the tailnet, or by turning the SSH server off.

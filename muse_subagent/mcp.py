@@ -48,7 +48,7 @@ WHO = {"name": "muse-subagent", "title": "Muse", "version": __version__}
 GUIDE = config.repository() / "SKILL.md"
 INSTRUCTIONS = f"""\
 Muse is Meta's agent app, with a cloud computer of its own. Hand it a self-contained task that takes minutes to an hour: \
-voice, pictures and short films, which it makes with Meta's own models, or work on files that you send and on the public \
+voice and pictures from Meta's own models, short films made of them, or work on files that you send and on the public \
 web. It sees only the task's text, and the files that you list or link. All of it goes to Meta's servers: send no secret and \
 nothing private. Muse can't pay, sign up, post, or use the user's accounts for a task.
 
@@ -62,8 +62,8 @@ and what to do when one comes back unfinished.
 TOOLS = [
     {"name": "muse_delegate", "title": "Hand Muse a task",
      "description": "Hand a task to Muse, Meta's agent app, which works on a cloud computer of its own for minutes, or up to an "
-                    "hour. It makes voice, pictures and short films with Meta's models, reads the public web, and works on files "
-                    "that you send. The result is Muse's report, with the paths of the files that it made, on this computer. When the "
+                    "hour. It makes voice and pictures with Meta's models, makes short films of them, reads the public web, and works "
+                    "on files that you send. The result is Muse's report, with the paths of the files that it made, on this computer. When the "
                     "call is cut off, Muse has the task all the same: find it with muse_status, and do not hand it over again.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["task"], "properties": {
          "task": {"type": "string", "description": "All that Muse needs to know: what to make, in which format, and how to tell that it "

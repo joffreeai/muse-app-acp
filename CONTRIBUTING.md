@@ -10,7 +10,7 @@ Pull requests and setup reports are welcome.
 
 ## What is tested
 
-**With the real Muse,** in December 2026, on a Mac (macOS 27.2) with one account on the free plan: Claude Code 2.1.341 and T3 Code 0.1.17.
+**With the real Muse,** in December 2026, on a Mac (macOS 27.2) with one account on the free plan: Claude Code 2.1.341, the Claude Code 2.1.358 that comes with the Claude app (started without the app's window), and T3 Code 0.1.17.
 
 **With a stand-in for Muse:**
 

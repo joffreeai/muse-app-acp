@@ -17,7 +17,7 @@ A few minutes later the MP3 is on your computer, and your agent goes on from the
 
 **How it works.** Once a minute, Muse's computer connects to yours by SSH, over your Tailscale network, and asks for a task. All that it can start there is one small program, `muse-gate` ([Security](#security)).
 
-**Why Muse?** It makes voice, pictures and short films with Meta's own models. It works on a computer in the cloud that comes with your Muse account, and uses Muse's weekly allowance, not your coding agent's.
+**Why Muse?** It makes voice and pictures with Meta's own models, and short films out of them. It works on a computer in the cloud that comes with your Muse account, and uses Muse's weekly allowance, not your coding agent's.
 
 This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the terminal, is another product.
 
@@ -25,10 +25,11 @@ This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the termi
 
 You need:
 
-- a Muse account. The free plan is enough;
+- a Muse account. The free plan is enough for everything but [Meta's video model](#good-to-know);
 - a computer with macOS, Windows 11 or Linux (not WSL), where you are an administrator;
+- a coding agent on that computer. If you have none, install the [Claude app](https://claude.com/download) and open its **Code** tab. It needs a paid Claude plan;
 - [Tailscale](https://tailscale.com), a private network between your devices. A free account is enough;
-- Git, and Python 3.9 or newer. The program needs no packages.
+- Git, and Python 3.9 or newer. Your agent installs what is missing with you.
 
 Tell your coding agent:
 
@@ -66,6 +67,7 @@ Other clients of MCP (Model Context Protocol) and ACP (Agent Client Protocol) sh
 - It is for jobs of minutes to an hour, not for quick chat. Muse looks for a task once a minute, and does one at a time.
 - Muse ends each of its runs after 10 minutes. A longer task goes on by itself in the next one: six runs at most.
 - When a task fails, the files that were ready by then still come back.
+- On the free plan, a task can't use Meta's video model: that needs a Muse subscription (tested at the end of 2026). Muse can still make a short film from pictures with a slow camera move, voice and captions.
 - One task can send 1 GB of files to Muse and 2 GB back.
 - At 95% of its weekly allowance, Muse gets no new task. Then, and when Muse can't be reached, your agent hears why, and can do the work in another way.
 - While your computer sleeps, for example a laptop with its lid closed, the task waits. A task that is not done a day after it was handed over has failed.
@@ -84,7 +86,7 @@ More in [Security](docs/security.md).
 
 | | Mac | Windows | Linux |
 |---|---|---|---|
-| **With the real Muse** | Claude Code 2.1.341, T3 Code 0.1.17 | Not yet | Not yet |
+| **With the real Muse** | Claude Code 2.1.341 and 2.1.358, T3 Code 0.1.17 | Not yet | Not yet |
 | **With a stand-in for Muse** | The setup and whole tasks, on every change | The same, and Codex 0.180.0 | The same, and Codex 0.180.0 |
 
 The tests with the real Muse were in December 2026, with one account on the free plan. With Codex on a Mac, only the connection is tested. Not tested at all: T3 Code on Windows and Linux, several accounts at once, and other clients. They may work: tell us in a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md). [All the details](CONTRIBUTING.md#what-is-tested).

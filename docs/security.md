@@ -5,7 +5,7 @@ Muse is an agent that reads web pages and files written by others, on a computer
 ## What goes to Muse
 
 - **The task, and the files that go with it.** Over MCP, your agent writes the task and lists the files. In T3 Code, the task is the message, with the files that it links or attaches. When a thread is handed over to Muse from another agent, what was said in it before goes too. Nothing else of your client goes: not its instructions, its tools, its MCP servers or its sign-ins.
-- **Only files that may go.** A file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`: that is every file or folder with a dot in front of its name. A symlink counts as the file that it leads to. Your home folder and its `Library` are no project, because they hold far more than one, and neither is a hidden folder. (A Git checkout in one is, such as T3 Code's worktrees in `~/.t3`.) An agent that was started in such a place can send only temporary files. These rules hold whoever wrote the task.
+- **Only files that may go.** A file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`: that is every file or folder with a dot in front of its name, and on Windows also what Windows itself hides. A symlink counts as the file that it leads to. On Windows, a path on another computer, such as `\\server\share\x`, is not even looked at, because a look would sign in there. Your home folder and a Mac's `Library` in it are no project, because they hold far more than one, and neither is a hidden folder. (A Git checkout in one is, such as T3 Code's worktrees in `~/.t3`.) An agent that was started in such a place can send only temporary files. These rules hold whoever wrote the task.
 - **All of it goes to Meta's servers.** Put no password, key or private file in a task.
 
 ## What a task may have Muse do
@@ -27,11 +27,11 @@ This has two limits:
 
 ## What Muse can do on your computer
 
-- **Start one program.** `muse-subagent setup` prints the line for its key, and never changes `~/.ssh/authorized_keys` itself:
+- **Start one program.** `muse-subagent allow` shows you this line for its key, and adds it to the keys that your SSH server takes when you type `yes`:
   ```
   from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="<path>/bin/muse-gate <account>" ssh-ed25519 ...
   ```
-  `restrict` and `command=` mean that the key opens no shell and no terminal, and forwards no port. `from=` lets it in from Tailscale's addresses only.
+  `restrict` and `command=` mean that the key opens no shell and no terminal, and forwards no port. `from=` lets it in from Tailscale's addresses only. `allow` asks only in a terminal, so that no agent lets a key in by mistake. That is no wall: a program with your rights could change the list of keys without it.
 - **Use six verbs in one folder.** The gate splits the command into words without a shell, and refuses all but [its verbs](gate.md). It refuses `..`, symlinks, and sizes over its limits. A refusal never names a folder of your computer.
 - **With a stolen key:** see the tasks of that account, read their files, and send wrong results, until you remove the key. No other file, no command, no other account.
 - **Connect through Tailscale,** and from nowhere else. Muse checks your computer's host key. No port has to be open to the internet.
@@ -42,7 +42,7 @@ Which task runs next, when a run is over and when a task ends is decided on your
 
 ### Close two more doors
 
-The setup leaves two things as Tailscale and macOS have them. You can narrow both.
+The setup leaves two things as Tailscale and your system have them. You can narrow both.
 
 **Your other devices.** In a new Tailscale network, every device may connect to every other one, and Muse's device is one of them. Its key opens nothing there, but a service without a sign-in would answer. To let it reach this computer's SSH port only, put this into the [policy file](https://login.tailscale.com/admin/acls):
 
@@ -58,12 +58,16 @@ The setup leaves two things as Tailscale and macOS have them. You can narrow bot
 
 Then open the menu at the right of Muse's device in the [list of machines](https://login.tailscale.com/admin/machines), choose **Edit tags**, and add `tag:muse`. The first rule keeps your own devices as they were. A device with a tag does not count as a member, so only the second one is for Muse. If your policy file has rules of your own already, add the tag and the second rule to them, and see that no other rule covers `tag:muse`.
 
-**Passwords.** Remote Login also takes your password, from any device that reaches this computer. If you never use that, allow keys only: put these two lines into a file such as `/etc/ssh/sshd_config.d/010-keys-only.conf`:
+**Passwords.** The SSH server also takes your password, from any device that reaches this computer. If you never use that, allow keys only, with these two lines:
 
 ```
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 ```
+
+- **Mac:** put them into a file such as `/etc/ssh/sshd_config.d/010-keys-only.conf`.
+- **Linux:** the same, and then `sudo systemctl reload ssh`.
+- **Windows:** put them at the top of `C:\ProgramData\ssh\sshd_config`, and run `Restart-Service sshd` in Terminal (Admin).
 
 ## What comes back
 
@@ -73,9 +77,9 @@ What Muse writes is data. Files are kept in the account's folder, never run, and
 
 Any one of these is enough:
 
-- remove its line from `~/.ssh/authorized_keys`;
+- remove its line, the one with `muse-gate <account>`, from `~/.ssh/authorized_keys`. When your Windows account is an administrator's, the file is `C:\ProgramData\ssh\administrators_authorized_keys`;
 - remove its device from Tailscale;
-- turn off Remote Login.
+- turn off the SSH server: Remote Login on a Mac, `Stop-Service sshd` on Windows, `sudo systemctl stop ssh` on Linux.
 
 To see what it did, read `~/muse-tasks/<account>/gate.log`: the time, the verb, the task, the path, the size and the exit code of each call. With `gate.log.1`, the older part, it goes back at least a week.
 

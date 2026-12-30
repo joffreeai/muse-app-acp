@@ -1,6 +1,6 @@
 # muse-subagent
 
-Your coding agent hands a task to [Muse](https://muse.ai), Meta's agent app, and gets the finished files back. For Claude Code, Codex and T3 Code.
+Your coding agent hands a task to [Muse](https://muse.ai), Meta's agent app, and gets the finished files back. For Claude Code, Codex and T3 Code, on a Mac, Windows and Linux.
 
 [![Tests](https://github.com/joffreeai/muse-subagent/actions/workflows/test.yml/badge.svg)](https://github.com/joffreeai/muse-subagent/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -22,17 +22,17 @@ This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the termi
 You need:
 
 - a Muse account. The free plan is enough;
-- a Mac that is awake while Muse works. Linux is not tested yet, and it can't run on Windows;
+- a computer with macOS, Windows 11 or Linux that is awake while Muse works;
 - [Tailscale](https://tailscale.com), a private network between your devices. Its free plan is enough;
-- Python 3.9 or newer, such as the one in macOS's command line tools. The program needs no packages.
+- Python 3.9 or newer. The program needs no packages.
 
 Then tell your coding agent:
 
 > Install https://github.com/joffreeai/muse-subagent and set it up with me.
 
-It follows [Set up](docs/setup.md), and asks you for what only you can do: turn on Remote Login, let Muse's computer into your Tailscale network, add Muse's SSH key to this computer, and paste three messages into your chat with Muse. They tell Muse how to connect, which computer to connect to, and how to look for tasks.
+It follows [Set up](docs/setup.md), and asks you for what only you can do: turn on this computer's SSH server, let Muse's computer into your Tailscale network, let Muse's SSH key in, and paste three messages into your chat with Muse. They tell Muse how to connect, which computer to connect to, and how to look for tasks.
 
-That leaves five things on your computer: a folder with the program, a folder for the tasks, one line in `~/.ssh/authorized_keys`, Remote Login, and an entry in your agent's settings, for all your projects. [How to remove them](docs/setup.md#later).
+That leaves five things on your computer: a folder with the program, a folder for the tasks, the SSH server, one line in its list of keys, and an entry in your agent's settings, for all your projects. [How to remove them](docs/setup.md#later).
 
 ## Use it
 
@@ -60,9 +60,9 @@ Any other client of MCP (Model Context Protocol) or ACP (Agent Client Protocol) 
 ## Security
 
 - **What goes to Muse goes to Meta's servers:** the task, and the files that go with it. The program sends only files from the project's folder or a temporary folder, and never a hidden one, such as `.env`.
-- **Muse's key to your computer starts one small program of this project, `muse-gate`.** It hands out tasks and takes results, in one folder. The key's line in `~/.ssh/authorized_keys` (`restrict,command=`) opens no shell, so Muse can't look around on your computer or run a command there. Each call is logged.
+- **Muse's key to your computer starts one small program of this project, `muse-gate`.** It hands out tasks and takes results, in one folder. The key's line in your SSH server's list (`restrict,command=`) opens no shell, so Muse can't look around on your computer or run a command there. Each call is logged.
 - **A task from an agent may not use the accounts that you connected to Muse,** such as your email. [The charter](muse-side/charter.md), the rules that you give Muse, forbids it. In T3 Code, a request that you typed to Muse yourself may use them. In Claude Code and Codex, every task counts as the agent's. The charter is an instruction that Muse follows, not a technical wall.
-- **Two doors stay wider open than Muse needs,** until you [close them](docs/security.md#close-two-more-doors). In a new Tailscale network, Muse's computer can reach your other devices too. And Remote Login takes your password from any device that reaches this computer.
+- **Two doors stay wider open than Muse needs,** until you [close them](docs/security.md#close-two-more-doors). In a new Tailscale network, Muse's computer can reach your other devices too. And your SSH server takes your password from any device that reaches this computer.
 - **It uses only what Muse offers:** its scheduled script, its Tailscale connector and SSH. It uses no browser cookies and no private interface of Muse, which its terms would forbid.
 
 More in [Security](docs/security.md).

@@ -311,6 +311,7 @@ def a_cancelled_one(muse, client):
 
 
 def main():
+    system.write_plainly()
     say(f"Python {sys.version} on {sys.platform}, in {Path.home()}")
     Proxy().start()
     muse, project = PlainMuse() if WINDOWS else Muse(), HERE / "site 網站"

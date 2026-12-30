@@ -7,11 +7,11 @@ description: Use when the user asks to install or set up Muse (Meta's agent app)
 
 Muse works on a cloud computer of its own. A task waits in a folder on this computer, and Muse comes for it within a minute. Its report comes back with links to the files that it made, which are on this computer.
 
-The program is `~/.agents/skills/muse-subagent/bin/muse-subagent`, called `muse-subagent` below.
+The program is `~/.agents/skills/muse-subagent/bin/muse-subagent`, called `muse-subagent` below. On Windows, start it with Python: `python "$HOME/.agents/skills/muse-subagent/bin/muse-subagent"`.
 
 ## Set it up with the user
 
-Follow `docs/setup.md`. Do the steps in their order, one at a time, and say what each is for. Ask the user for what is marked **User:**. Never sign in to Muse, approve a device, change `~/.ssh/authorized_keys` or approve Muse's hook for them.
+Follow `docs/setup.md`. Do the steps in their order, one at a time, and say what each is for. Ask the user for what is marked **User:**. Never sign in to Muse, approve a device, let Muse's key in or approve Muse's hook for them.
 
 Done when `muse-subagent status` says that the account can take a task, and a small test task came back.
 
@@ -53,6 +53,7 @@ What can come back instead of a finished task:
 
 ## Rules
 
-- Never ask for, read, print or send a password, a private key or a token. `muse-subagent setup` takes Muse's **public** key.
+- Never ask for, read, print or send a password, a private key or a token. The setup needs only Muse's **public** key.
+- Never run `muse-subagent allow`, and never change the SSH server's list of keys yourself. Only the user decides whom this computer lets in.
 - Never change the files in `~/muse-tasks/` by hand while a task is going.
 - Never make a Muse account for the user. Muse's terms forbid making accounts by automated means, and ask for a person who oversees what Muse does.

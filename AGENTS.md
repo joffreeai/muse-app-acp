@@ -11,11 +11,12 @@ They apply to everyone, person or agent, who changes `muse-subagent`.
   python3 -m unittest discover -s tests -p "test_*.py" -v
   ```
 
-- No test reads or writes outside a temporary home folder, or opens a network connection.
+- No test reads or writes outside a temporary home folder, or opens a network connection. The one exception is `tests/over_ssh.py`: it lets a key in at the computer that it runs on, so it runs only in CI.
 
 ## Code
 
 - Python's standard library only, and Python 3.9: no `match` statement, no `X | Y` in annotations, no `hashlib.file_digest`, no backslash in the expression of an f-string.
+- It runs on a Mac, Windows and Linux. What is different on Windows is in `muse_subagent/system.py`: use its `open_file`, `is_link`, `patiently` and the others, and never `os.O_NOFOLLOW`, `fcntl` or `os.path.islink` elsewhere. A file that is open can't be moved or replaced there, and neither can a folder that it is in.
 - Match ids with `fullmatch`, never with `$`, which lets a newline through.
 - `muse-side/hook.sh` runs on bash 3.2 and needs no `jq`.
 - A text from a client or from Muse can be long, and can be anything: no pattern may run over all of it in more than one pass.
@@ -23,7 +24,7 @@ They apply to everyone, person or agent, who changes `muse-subagent`.
 
 ## The security boundary
 
-- `bin/muse-gate`, `muse_subagent/gate.py`, `muse_subagent/runs.py`, `muse_subagent/paths.py` and `muse_subagent/keys.py` decide what Muse can do on the computer. `allowed` in `muse_subagent/prompt.py` decides which files go to Muse. `typed_by_the_user` in `muse_subagent/t3.py` decides whether Muse hears that its owner asks: in any doubt, it does not. A change to one of them comes with a test that fails without the change.
+- `bin/muse-gate`, `muse_subagent/gate.py`, `muse_subagent/runs.py`, `muse_subagent/paths.py`, `muse_subagent/system.py`, `muse_subagent/keys.py` and `muse_subagent/connect.py` decide what Muse can do on the computer. `allowed` in `muse_subagent/prompt.py` decides which files go to Muse. `typed_by_the_user` in `muse_subagent/t3.py` decides whether Muse hears that its owner asks: in any doubt, it does not. A change to one of them comes with a test that fails without the change.
 - `docs/security.md` stays true.
 - A refusal of the gate never names a folder of the computer, and its log never holds a file's contents.
 - A change to `muse-side/charter.md`, `muse-side/hook.sh` or `muse-side/gate` reaches no account by itself: they are installed on Muse's computer. Say so in the pull request.

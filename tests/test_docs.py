@@ -7,6 +7,7 @@ can hold extra local regular expressions (one per line, ignoring blank lines and
 must hold nothing but the picture.
 """
 import os
+import posixpath
 import re
 import shutil
 import struct
@@ -14,8 +15,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from support import SKILL, acp, cli, config, follow, gate, mcp, runs, tasks
+from support import SKILL, WINDOWS, acp, cli, config, connect, follow, gate, mcp, runs, system, tasks
 
 PRIVATE_DENYLIST = "tests/denylist.private.txt"
 SHARED_OUT = {PRIVATE_DENYLIST}       # every published file in this public repo is scanned
@@ -120,9 +122,10 @@ class ShareableTests(unittest.TestCase):
         for expected in ("SKILL.md", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE",
                          "docs/setup.md", "docs/how-it-works.md", "docs/gate.md", "docs/security.md", "docs/troubleshooting.md",
                          ".github/workflows/test.yml", ".github/ISSUE_TEMPLATE/setup-report.md", "muse-side/charter.md",
-                         "muse-side/how-to-work.md", "muse-side/hook.sh", "muse-side/gate", "muse-side/setup-message.md", "muse-side/hook-message.md",
-                         "bin/muse-gate", "bin/muse-subagent", "muse_subagent/gate.py", "muse_subagent/acp.py", "muse_subagent/mcp.py",
-                         "docs/images/architecture.html", "tests/test_docs.py"):
+                         "muse-side/how-to-work.md", "muse-side/hook.sh", "muse-side/gate", "muse-side/connect.sh", "muse-side/setup-message.md",
+                         "muse-side/hook-message.md", "bin/muse-gate", "bin/muse-subagent", "muse_subagent/gate.py", "muse_subagent/acp.py",
+                         "muse_subagent/mcp.py", "muse_subagent/connect.py", "muse_subagent/system.py", "docs/images/architecture.html",
+                         "tests/test_docs.py", "tests/over_ssh.py"):
             self.assertIn(expected, names)
 
     def test_nothing_personal_is_in_a_published_file(self):
@@ -219,7 +222,7 @@ class TextTests(unittest.TestCase):
 
     def test_the_texts_name_the_commands_there_are(self):
         """`muse-subagent <word>` is a command, wherever a text shows it as code."""
-        commands = {"mcp", "acp", "setup", "status"}
+        commands = {"mcp", "acp", "setup", "message", "allow", "status"}
         self.assertEqual(set(re.findall(r"^    muse-subagent (\w+)", cli.__doc__, re.M)), commands)
         named = set()
         for relative in texts():
@@ -228,6 +231,8 @@ class TextTests(unittest.TestCase):
                 with self.subTest(file=relative, command=command):
                     self.assertIn(command, commands)
         self.assertEqual(named, commands)
+        named = re.findall(r"`muse-subagent message muse-1 (\w+)`", read("docs/setup.md"))
+        self.assertEqual(named, list(connect.MESSAGES), "the three messages, in the order of the steps")
 
     def test_the_texts_name_the_tools_there_are(self):
         tools = {tool["name"] for tool in mcp.TOOLS}
@@ -240,9 +245,10 @@ class TextTests(unittest.TestCase):
 
     def test_the_setup_page_says_what_setup_prints(self):
         page = read("docs/setup.md")
-        for program in ("~/.agents/skills/muse-subagent/bin/muse-subagent", "/full/path/to/muse-subagent/bin/muse-subagent"):
-            claude, codex, _ = cli.how_to_add("muse-1", program).strip().split("\n\n")
-            printed = claude if program.startswith("~") else codex
+        with mock.patch.object(system, "WINDOWS", False), \
+                mock.patch.object(config, "program", return_value=["/full/path/to/muse-subagent/bin/muse-subagent"]):
+            _, claude, codex, _ = cli.how_to_add("muse-1").strip().split("\n\n")
+        for printed in (claude, codex):
             block = "\n".join(line[4:] for line in printed.splitlines()[1:])
             with self.subTest(block=block):
                 self.assertIn(f"\n{block}\n```", page)
@@ -269,7 +275,7 @@ class TextTests(unittest.TestCase):
                 "docs/troubleshooting.md": ["can't take a task now: ", "it is not set up", " of its weekly allowance is used",
                                             "Muse last asked for work ", "Muse has not asked for work yet", "Muse did not start after ",
                                             "you stopped it", "is outside this project", "is in no project",
-                                            "is hidden, or in a hidden folder", "Muse did not get ", "Muse would not get ", "Muse did not do this task", " runs were over",
+                                            "is hidden, or in a hidden folder", "is on another computer", "Muse did not get ", "Muse would not get ", "Muse did not do this task", " runs were over",
                                             "there is no file ", "Muse is blocked",
                                             "your owner's computer has no Muse account called ", "another run has this task"],
                 "SKILL.md": ["Muse is blocked", "Muse did not do this task", "can't take a task now", "is outside this project", "is in no project", "is hidden"]}.items():
@@ -282,7 +288,7 @@ class TextTests(unittest.TestCase):
         pattern = re.compile(r"`((?:bin|docs|muse-side|muse_subagent|tests)/[A-Za-z0-9_./-]*)`|\]\((?!https?:|#)([^)#]+)(?:#[^)]*)?\)")
         for relative in texts():
             for match in pattern.finditer(read(relative)):
-                named = match.group(1) or os.path.join(os.path.dirname(relative), match.group(2))
+                named = match.group(1) or posixpath.join(posixpath.dirname(relative), match.group(2))
                 if named in (PRIVATE_DENYLIST, "docs/script.txt", "script.txt", "/full/path/script.txt", "muse-side/out/NAME"):    # samples
                     continue
                 with self.subTest(file=relative, path=named):
@@ -352,7 +358,7 @@ class TextTests(unittest.TestCase):
             "docs/gate.md": ["after 10 minutes", "660 seconds", "| 6 |", "after 5 minutes, then after 10 and after 20", "After 4 in a row", "24 hours", "50 seconds",
                              "after 2 minutes",
                              "1 MiB each", "1 GiB together, 1000 files", "2 GiB together, 1000 files", "255 bytes, 8 levels", "95%"],
-            "docs/setup.md": ["A call then takes 50 seconds at most"],
+            "docs/setup.md": ["a call then takes 50 seconds at most"],
             "docs/troubleshooting.md": ["95%", "its 6 runs were over"],
             "muse-side/how-to-work.md": ["10 minutes"],
             "muse-side/setup-message.md": ["50 seconds"],
@@ -367,35 +373,36 @@ class MuseSideTests(unittest.TestCase):
     def test_programs_start_with_the_right_line_and_run(self):
         shebangs = {"bin/muse-gate": "#!/usr/bin/python3", "bin/muse-subagent": "#!/usr/bin/python3",
                     "muse-side/hook.sh": "#!/usr/bin/env bash", "muse-side/gate": "#!/usr/bin/env python3",
-                    "muse-side/mac-ssh.sh": "#!/bin/sh", "muse-side/proxy_connect.py": "#!/usr/bin/env python3"}
+                    "muse-side/connect.sh": "#!/bin/sh", "muse-side/proxy_connect.py": "#!/usr/bin/env python3"}
         for relative, line in shebangs.items():
             with self.subTest(file=relative):
                 self.assertEqual(read(relative).splitlines()[0], line)
                 self.assertTrue(os.access(os.path.join(SKILL, relative), os.X_OK), f"{relative} is not executable")
 
+    @unittest.skipIf(WINDOWS, "Muse's computer runs Linux")
     def test_the_shell_scripts_parse(self):
-        for relative, shell in (("muse-side/hook.sh", "bash"), ("muse-side/mac-ssh.sh", "sh")):
+        for relative, shell in (("muse-side/hook.sh", "bash"), ("muse-side/connect.sh", "sh")):
             with self.subTest(file=relative):
                 if shutil.which(shell) is None:
                     self.skipTest(f"no {shell} here")
                 done = subprocess.run([shell, "-n", os.path.join(SKILL, relative)], capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    @unittest.skipIf(WINDOWS, "Muse's computer runs Linux")
     def test_the_wrapper_refuses_to_run_until_it_is_set(self):
-        done = subprocess.run(["sh", os.path.join(SKILL, "muse-side/mac-ssh.sh"), "watch"], capture_output=True, text=True)
+        done = subprocess.run(["sh", os.path.join(SKILL, "muse-side/connect.sh"), "watch"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn("set OWNER_USER and OWNER_ADDRESS", done.stderr)
         self.assertEqual(done.stdout, "")
 
     def test_the_relay_says_how_it_is_used(self):
-        done = subprocess.run([sys.executable, os.path.join(SKILL, "muse-side/proxy_connect.py")], capture_output=True, text=True,
-                              env={"PATH": os.environ.get("PATH", "")})
+        done = subprocess.run([sys.executable, os.path.join(SKILL, "muse-side/proxy_connect.py")], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn("usage: proxy_connect.py", done.stderr)
 
     def test_the_setup_message_carries_all_helper_files_unchanged(self):
         message = read("muse-side/setup-message.md")
-        for relative in ("muse-side/proxy_connect.py", "muse-side/mac-ssh.sh", "muse-side/gate"):
+        for relative in ("muse-side/proxy_connect.py", "muse-side/connect.sh", "muse-side/gate"):
             with self.subTest(file=relative):
                 self.assertIn(read(relative).rstrip("\n"), message)
 
@@ -410,7 +417,7 @@ class MuseSideTests(unittest.TestCase):
 
     def test_the_setup_message_leaves_the_owners_values_to_fill_in(self):
         message = read("muse-side/setup-message.md")
-        placeholders = re.findall(r'^(OWNER_[A-Z]+)="(REPLACE[A-Z-]*)"$', read("muse-side/mac-ssh.sh"), re.M)
+        placeholders = re.findall(r"^(OWNER_[A-Z]+)='(REPLACE[A-Z-]*)'$", read("muse-side/connect.sh"), re.M)
         self.assertEqual([name for name, _ in placeholders], ["OWNER_USER", "OWNER_ADDRESS"])
         self.assertIn("<account>", message)
         self.assertIn("`REPLACE...`", message)

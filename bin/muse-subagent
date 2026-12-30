@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""muse-subagent mcp | acp | setup | status: Muse, Meta's agent app, as a subagent of your coding agent.
+"""muse-subagent mcp | acp | setup | message | allow | status: Muse, Meta's agent app, as a subagent of your coding agent.
 
 `muse_subagent/cli.py` says what each command does. Python 3.9 standard library only.
 """
@@ -8,7 +8,8 @@ import sys
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir))
 
-from muse_subagent import cli  # noqa: E402
+from muse_subagent import cli, system  # noqa: E402
 
 if __name__ == "__main__":
+    system.write_plainly()
     sys.exit(cli.main(sys.argv[1:]))

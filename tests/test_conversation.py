@@ -4,7 +4,6 @@
 """
 import json
 import os
-import stat
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -150,7 +149,7 @@ class RecordTests(ConversationCase):
         self.assertFalse(self.muse.threads.exists())
         self.send("Hello")
         self.assertEqual([path.name for path in self.muse.threads.iterdir()], ["session-one.json"])
-        self.assertEqual(stat.S_IMODE(os.stat(self.talk.path).st_mode), 0o600)
+        self.assertMode(self.talk.path, 0o600)
 
     def test_a_conversation_that_is_loaded_again_goes_on(self):
         task = self.send("Hello")

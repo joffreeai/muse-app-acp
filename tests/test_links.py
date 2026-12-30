@@ -6,13 +6,14 @@ import os
 import time
 import unittest
 
-from support import AccountTestCase, links
+from support import HOSTS, AccountTestCase, links
 
 
 class LinksCase(AccountTestCase):
     def setUp(self):
         super().setUp()
         self.project = self.home / "project"
+        self.uri = self.project.as_uri()
         for name in ("logo.png", "my logo.png", "a(1).png", "100%.txt", "sub/deep.txt", "講稿.txt", "notes.md"):
             self.file(f"project/{name}")
 
@@ -50,8 +51,9 @@ class FindTests(LinksCase):
             "[a [b] c](logo.png)": "logo.png",
             "[a\\]](logo.png)": "logo.png",
             f"[a]({self.project}/logo.png)": "logo.png",
-            f"[a](file://{self.project}/my%20logo.png)": "my logo.png",
-            f"[a](file://localhost{self.project}/logo.png)": "logo.png",
+            f"[a]({self.uri}/my%20logo.png)": "my logo.png",
+            f"[a]({self.uri.replace('file://', 'file://localhost')}/logo.png)": "logo.png",
+            f"[a]({self.project.as_posix()}/logo.png)": "logo.png",
             "[a](~/project/logo.png)": "logo.png",
             "1. `code` and [a](logo.png)": "logo.png",
             "a ` b [a](logo.png)": "logo.png",
@@ -68,7 +70,7 @@ class FindTests(LinksCase):
 
     def test_what_is_no_link_to_a_file_here(self):
         for text in ("[a](https://example.com/logo.png)", "[a](mailto:x)", "[a](//example.com/x)", "[a](#part)", "[a](?x=1)", "[a]()",
-                     "[a](nothing-here.txt)", "[a](/docs/start)", "[a](/nothing)", "[a](file://other-host/etc/hosts)", "`[a](logo.png)`",
+                     "[a](nothing-here.txt)", "[a](/docs/start)", "[a](/nothing)", "[a](file://other-host/etc/hosts)", "[a](file://other-host/C:/Windows/win.ini)", "`[a](logo.png)`",
                      "```\n[a](logo.png)\n```", "```md\n[a](logo.png)", "~~~\n[a](logo.png)\n~~~", "``[a](logo.png) ` x``", "[a] (logo.png)",
                      "logo.png", "[a](\x00)"):
             with self.subTest(text=text):
@@ -88,7 +90,7 @@ class FindTests(LinksCase):
 
     def test_a_path_that_can_only_be_one_of_this_computer_is_given_back_though_nothing_is_there(self):
         gone = str(self.home / "project" / "gone.txt")
-        for text in (f"[a]({gone})", "[a](~/project/gone.txt)", f"[a](file://{gone})"):
+        for text in (f"[a]({gone})", "[a](~/project/gone.txt)", f"[a]({self.uri}/gone.txt)"):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text), ["gone.txt"])
 

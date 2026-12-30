@@ -4,14 +4,12 @@
 
 The gate runs in this process (`gate.run`), on an account in a temporary HOME. The last class runs `bin/muse-gate` itself.
 """
-import fcntl
 import hashlib
 import io
 import json
 import os
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -20,7 +18,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from support import SKILL, AccountTestCase, config, gate, paths, runs
+from support import SKILL, WINDOWS, AccountTestCase, config, gate, paths, runs, system
 
 CANARY = b"canary-c0ffee-never-logged"          # put in every payload: it must never reach the log
 
@@ -65,8 +63,8 @@ class GateCase(AccountTestCase):
 
     def leftovers(self):
         """Any temporary file anywhere in the queue."""
-        return [str(path.relative_to(self.root)) for path in self.root.rglob("*")
-                if path.is_file() and (path.name.endswith(".tmp") or path.parent.name == ".tmp")]
+        return [path.relative_to(self.root).as_posix() for path in self.root.rglob("*")
+                if path.is_file() and (path.name.endswith(".tmp") or path.parent.name.endswith(".out"))]
 
     def assertRefused(self, run, *words):
         self.assertEqual(run.code, 2, run.err)
@@ -96,7 +94,7 @@ class WatchTests(GateCase):
         self.assertEqual((saved["weekly_used_percent"], saved["extra_used_percent"]), (17, 0))
         self.assertIsNotNone(config.parse_iso(saved["weekly_resets_at"]))
         self.assertIsNotNone(config.parse_iso(saved["checked_at"]))
-        self.assertEqual(stat.S_IMODE(os.stat(self.root / "status.json").st_mode), 0o600)
+        self.assertMode(self.root / "status.json", 0o600)
 
         # Named zone (such as CST) keeps usage with weekly_resets_at null.
         self.watch(stdin=sample_allowance(percent=12, zone="CST"))
@@ -163,8 +161,8 @@ class WatchTests(GateCase):
 
     def test_the_lock_turns_a_second_hook_away(self):
         lock = os.open(self.root / ".watch.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
+            self.assertTrue(system.lock(lock, wait=False))
             self.put_task("muse-2", "task-one")
             run = self.watch(stdin=sample_allowance(), wait=30)
             self.assertEqual((run.code, run.lines), (0, ["silent: the last check is still going"]))
@@ -372,11 +370,13 @@ class ClaimTests(GateCase):
 
 
 class GetTests(GateCase):
+    ODD = "a;b $(touch pwned) `id`.txt" if WINDOWS else "a;b $(touch pwned) `id` *.txt"
+
     def setUp(self):
         super().setUp()
         self.big = os.urandom(1024) * 2600           # 2.5 MiB, with bytes of every value, crossing two chunk edges
         self.claimed("task-one", inputs={"top.txt": b"top\n", "sub/deep/x.bin": self.big, "empty": b"",
-                                         "a;b $(touch pwned) `id` *.txt": b"literal\n"})
+                                         self.ODD: b"literal\n"})
 
     def test_streams_the_exact_bytes(self):
         run = self.gate("get task-one in/sub/deep/x.bin")
@@ -385,7 +385,7 @@ class GetTests(GateCase):
         self.assertIn("bytes=" + str(len(self.big)), self.gate_log()[-2])
 
     def test_does_not_run_or_expand_what_muse_sent(self):
-        run = self.gate(self.cmd("get", "task-one", "in/a;b $(touch pwned) `id` *.txt"))
+        run = self.gate(self.cmd("get", "task-one", f"in/{self.ODD}"))
         self.assertEqual((run.code, run.out), (0, b"literal\n"))
         self.assertEqual(self.gate("get task-one in/*.txt").code, 2, "a glob is a name, not a pattern")
         self.assertEqual(self.gate("get task-one in/top.txt; touch pwned").code, 2, "a second command is extra arguments")
@@ -426,9 +426,11 @@ class GetTests(GateCase):
         inputs = self.root / "claimed" / "task-one" / "in"
         os.symlink(inputs / "top.txt", inputs / "link.txt")
         os.symlink(inputs / "sub", inputs / "linkdir")
-        os.mkfifo(inputs / "pipe")
-        for relpath, word in (("link.txt", "symlink"), ("linkdir/deep/x.bin", "symlink"), ("sub", "not a regular file"),
-                              ("pipe", "not a regular file"), ("missing", "no such")):
+        special = [] if WINDOWS else [("pipe", "not a regular file")]
+        for name, _ in special:
+            os.mkfifo(inputs / name)
+        for relpath, word in (("link.txt", "symlink"), ("linkdir/deep/x.bin", "symlink"), ("sub", "not a regular file"), *special,
+                              ("missing", "no such")):
             with self.subTest(relpath=relpath):
                 self.assertRefused(self.gate("get task-one in/" + relpath), word)
 
@@ -472,7 +474,7 @@ class PutTests(GateCase):
         digest = hashlib.sha256(CANARY * 3).hexdigest()
         self.assertEqual((run.code, run.lines), (0, [f"put=out/result.mp4 bytes={len(CANARY) * 3} sha256={digest} cancel=no"]))
         self.assertEqual((self.out / "result.mp4").read_bytes(), CANARY * 3)
-        self.assertEqual(stat.S_IMODE(os.stat(self.out / "result.mp4").st_mode), 0o600)
+        self.assertMode(self.out / "result.mp4", 0o600)
         self.assertEqual(self.leftovers(), [])
 
         (self.root / "claimed" / "task-one" / "cancel").write_text("")
@@ -488,13 +490,13 @@ class PutTests(GateCase):
             with self.subTest(relpath=relpath):
                 self.assertRefused(self.gate_put(self.cmd("task-one", relpath), b"x"), "an empty path")
         self.assertEqual(self.gate_put("task-one out/notes.txt", b"x").code, 0)
-        self.assertEqual([str(path.relative_to(self.out)) for path in self.out.rglob("*")], ["notes.txt"])
+        self.assertEqual(self.tree(self.out), ["notes.txt"])
 
     def test_makes_the_folders_it_needs_and_takes_an_empty_file(self):
         run = self.gate_put("task-one out/a/b/c/empty.txt", b"")
         self.assertEqual(run.lines, [f"put=out/a/b/c/empty.txt bytes=0 sha256={hashlib.sha256(b'').hexdigest()} cancel=no"])
         self.assertTrue((self.out / "a" / "b" / "c" / "empty.txt").is_file())
-        self.assertEqual(stat.S_IMODE(os.stat(self.out / "a").st_mode), 0o700)
+        self.assertMode(self.out / "a", 0o700)
 
     def test_replaces_a_file_it_wrote_before(self):
         self.gate_put("task-one out/f.txt", b"first")
@@ -577,7 +579,7 @@ class PutTests(GateCase):
         self.assertEqual(run.code, 1)
         self.assertNotIn("Traceback", run.err)
         self.assertEqual(list(self.out.rglob("*")) if self.out.exists() else [], [])
-        self.assertEqual(list((self.root / "claimed" / "task-one" / ".tmp").iterdir()), [])
+        self.assertEqual(list(runs.on_their_way(self.root, "task-one").iterdir()), [])
         self.gate_put("task-one out/f.txt", b"good")
         self.assertEqual(self.gate("put task-one out/f.txt 2000", Dropping()).code, 1)
         self.assertEqual((self.out / "f.txt").read_bytes(), b"good", "a failed replacement keeps the old file")
@@ -602,7 +604,7 @@ class PutTests(GateCase):
         self.gate_put("task-one out/dir/file", b"x")
         self.assertRefused(self.gate_put("task-one out/dir", b"x"), "folder")
         self.assertRefused(self.gate_put("task-one out/dir/file/deeper", b"x"), "file is where a folder")
-        self.assertEqual(sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")), ["dir", "dir/file"])
+        self.assertEqual(self.tree(self.out), ["dir", "dir/file"])
 
     def test_two_names_that_a_mac_takes_for_one(self):
         """On Muse's computer they are two files, and here the second one would replace the first."""
@@ -628,11 +630,11 @@ class PutTests(GateCase):
         self.assertEqual([path.name for path in self.home.iterdir() if path.name == "x"], [])
 
     def test_a_symlink_as_the_scratch_folder_is_refused(self):
-        os.symlink(self.home, self.root / "claimed" / "task-one" / ".tmp")
+        os.symlink(self.home, runs.on_their_way(self.root, "task-one"))
         self.assertRefused(self.gate_put("task-one out/x", b"data"), "symlink")
 
     def test_shell_characters_in_a_name_stay_in_the_name(self):
-        name = "a b;c(touch pwned)&e|f>g*.txt"
+        name = "a b;c(touch pwned)&e.txt" if WINDOWS else "a b;c(touch pwned)&e|f>g*.txt"
         run = self.gate_put(self.cmd("task-one", "out/" + name), b"data")
         self.assertEqual(run.code, 0, run.err)
         self.assertEqual((self.out / name).read_bytes(), b"data")
@@ -640,7 +642,7 @@ class PutTests(GateCase):
 
     def test_refuses_a_name_that_a_later_command_could_not_hold_between_quotes(self):
         """The file may go into a later task, whose agent writes the name in its own commands."""
-        for name in ("it's.txt", 'a"b.txt', "`id`.txt", "$(touch pwned).txt", "$HOME.txt", "a\\b.txt", "'/a.txt"):
+        for name in ("it's.txt", "`id`.txt", "$(touch pwned).txt", "$HOME.txt", "'/a.txt", 'a"b.txt', "a\\b.txt"):
             with self.subTest(name=name):
                 self.assertRefused(self.gate_put(self.cmd("task-one", "out/" + name), b"data"), "give this file another name")
         self.assertFalse(self.out.exists())
@@ -744,7 +746,7 @@ class SideBySideTests(GateCase):
         with mock.patch.object(gate, "MAX_TASK", 20):
             result = self.in_background(lambda: self.gate("put task-one out/a 12", hanging))
             self.assertTrue(hanging.waiting.wait(10))
-            (first,) = (folder / ".tmp").iterdir()
+            (first,) = runs.on_their_way(self.root, "task-one").iterdir()
             with open(first, "rb") as still_open:
                 self.assertEqual(self.gate_put("task-one out/a", b"y" * 12).code, 0)
                 self.assertEqual(os.fstat(still_open.fileno()).st_size, 0, "its disk space is free, though the call goes on")
@@ -762,8 +764,8 @@ class SideBySideTests(GateCase):
         with runs.locked(self.root):
             slow.go.set()                               # the whole file is there, and waits for the lock to be moved
             time.sleep(0.2)
-            (first,) = (folder / ".tmp").iterdir()
-            first.unlink()                              # what a later call for the same file does
+            (first,) = runs.on_their_way(self.root, "task-one").iterdir()
+            os.truncate(first, 0)                       # what a later call for the same file does
         self.assertRefused(result(), "a later call sends this file")
         self.assertFalse((folder / "out" / "a").exists())
 
@@ -829,6 +831,7 @@ class SideBySideTests(GateCase):
         slow.go.set()
         self.assertRefused(result(), "you do not have this task")
         self.assertFalse((self.root / "failed" / "task-one" / "out").exists())
+        self.assertEqual(self.leftovers(), [])
 
 
 class TouchTests(GateCase):
@@ -865,8 +868,9 @@ class FinishTests(GateCase):
                 (folder / "out").mkdir()
                 (folder / "out" / "o.txt").write_bytes(b"o")
                 (folder / "cancel").write_text("")
-                (folder / ".tmp").mkdir()
-                (folder / ".tmp" / "leftover.tmp").write_text("x")
+                scratch = runs.on_their_way(self.root, task_id)
+                scratch.mkdir()
+                (scratch / "leftover.tmp").write_text("x")
                 run = self.gate_finish(f"{task_id} {status}", b"The result.\n")
                 self.assertEqual((run.code, run.lines), (0, [f"finished={task_id} status={status}"]), run.err)
                 moved = self.root / place / task_id
@@ -876,7 +880,7 @@ class FinishTests(GateCase):
                 self.assertEqual((moved / "out" / "o.txt").read_bytes(), b"o")
                 self.assertEqual((moved / "in" / "in.txt").read_bytes(), b"i")
                 self.assertFalse((moved / "cancel").exists(), "the cancel marker goes")
-                self.assertFalse((moved / ".tmp").exists(), "so does the scratch folder")
+                self.assertFalse(scratch.exists(), "so does the scratch folder")
         self.assertEqual(self.leftovers(), [])
 
     def test_gate_only_statuses_are_refused(self):
@@ -993,7 +997,7 @@ class CommandTests(GateCase):
         for name in ("muse-9", "../muse-2", "Muse-2", "muse-2\n", ""):
             with self.subTest(name=name):
                 self.assertRefused(self.watch(account=name), "has no Muse account called")
-        (self.home / "muse-tasks" / "muse-link").symlink_to(self.root)
+        os.symlink(self.root, self.home / "muse-tasks" / "muse-link")
         self.assertRefused(self.watch(account="muse-link"), "has no Muse account called")
         self.assertEqual(sorted(path.name for path in (self.home / "muse-tasks").iterdir()), ["muse-2", "muse-link"])
 
@@ -1075,7 +1079,7 @@ class LogTests(GateCase):
 
     def test_the_log_is_private(self):
         self.watch()
-        self.assertEqual(stat.S_IMODE(os.stat(self.root / "gate.log").st_mode), 0o600)
+        self.assertMode(self.root / "gate.log", 0o600)
 
     def test_a_log_over_1_mib_is_rotated_once(self):
         (self.root / "gate.log").write_bytes(b"old line\n" * (gate.LOG_MAX // 9 + 10))
@@ -1096,18 +1100,14 @@ class LogTests(GateCase):
         self.assertEqual(victim.read_text(), "keep")
 
 
-@unittest.skipUnless(os.path.exists("/usr/bin/python3"), "the gate's shebang is /usr/bin/python3")
 class ProcessTests(GateCase):
     """The program itself, as sshd starts it: with $SSH_ORIGINAL_COMMAND or with the verb in its own arguments."""
 
     def run_gate(self, command=None, stdin=b"", name="muse-2", argv_extra=()):
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
-        if command is not None:
-            env["SSH_ORIGINAL_COMMAND"] = command
-        return subprocess.run([str(SKILL / "bin" / "muse-gate"), name, *argv_extra],
-                              input=stdin, capture_output=True, env=env, timeout=60)
+        env = self.bare_environment(**({} if command is None else {"SSH_ORIGINAL_COMMAND": command}))
+        return subprocess.run([*config.program("muse-gate"), name, *argv_extra], input=stdin, capture_output=True, env=env, timeout=60)
 
-    def test_a_watch_answers_with_the_system_python(self):
+    def test_a_watch_answers_with_the_python_of_the_key_s_line(self):
         (self.root / "STOP").write_text("")
         done = self.run_gate("watch")
         self.assertEqual((done.returncode, done.stdout, done.stderr),
@@ -1133,15 +1133,15 @@ class ProcessTests(GateCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (2, b"", b"refused: no command was sent\n"))
 
     def test_no_account_or_an_unknown_verb_is_a_refusal(self):
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "watch"}
+        env = self.bare_environment(SSH_ORIGINAL_COMMAND="watch")
         for argv in ([], ["muse-2", "extra"]):
-            done = subprocess.run([str(SKILL / "bin" / "muse-gate")] + argv, capture_output=True, env=env, timeout=60)
+            done = subprocess.run([*config.program("muse-gate"), *argv], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=60)
             self.assertEqual((done.returncode, done.stdout), (2, b""))
             self.assertTrue(done.stderr.startswith(b"refused:"))
 
     def test_it_runs_on_the_python_that_runs_the_tests_too(self):
         (self.root / "STOP").write_text("")
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "watch"}
+        env = self.bare_environment(SSH_ORIGINAL_COMMAND="watch")
         done = subprocess.run([sys.executable, str(SKILL / "bin" / "muse-gate"), "muse-2"],
                               input=b"", capture_output=True, env=env, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (0, b"silent: your owner stopped this account\n"))

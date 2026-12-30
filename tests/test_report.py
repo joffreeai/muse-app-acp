@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest import mock
 
-from support import AccountTestCase, links, report, tasks
+from support import HOSTS, AccountTestCase, links, report, tasks
 
 
 class ReportCase(AccountTestCase):
@@ -25,7 +25,7 @@ class ReportCase(AccountTestCase):
         return report.write(tasks.Result(self.muse, "task-one"), notes)
 
     def out(self, name):
-        return f"{self.folder}/out/{name}"
+        return f"{self.folder.as_posix()}/out/{name}"
 
 
 class ReportTests(ReportCase):
@@ -55,7 +55,7 @@ class ReportTests(ReportCase):
         self.assertNotIn("![", text, "too many to show them all")
         lines = text.splitlines()
         self.assertEqual(lines[2], f"- [p00.png]({self.out('p00.png')}) (10 bytes)")
-        self.assertEqual(lines[-1], f"- and 10 more in [the folder]({self.folder}/out)")
+        self.assertEqual(lines[-1], f"- and 10 more in [the folder]({self.folder.as_posix()}/out)")
         self.assertEqual(len(lines), 53)
 
     def test_links_to_the_web_and_in_code_stay_as_they_are(self):
@@ -67,8 +67,8 @@ class ReportTests(ReportCase):
         not come would open the project's own file of that name."""
         self.file("private.txt")
         self.file("muse-tasks/muse-2/gate.log")
-        for target in (f"{self.home}/private.txt", f"file://{self.home}/private.txt", "../../gate.log", "~/private.txt", "README.md",
-                       "out/none.txt", "<out/no ne.txt>", "/etc/hosts", "vscode://file/etc/hosts", "//example.com/a", "javascript:x"):
+        for target in (f"{self.home}/private.txt", f"{self.home.as_uri()}/private.txt", "../../gate.log", "~/private.txt", "README.md",
+                       "out/none.txt", "<out/no ne.txt>", HOSTS, "vscode://file/etc/hosts", "//example.com/a", "javascript:x"):
             with self.subTest(target=target):
                 self.assertEqual(self.write(f"See [this]({target}), [a](out/a.txt) and ![that]({target}).", "a.txt"),
                                  f"See [this] ({target}), [a]({self.out('a.txt')}) and ![that] ({target}).")
@@ -82,9 +82,9 @@ class ReportTests(ReportCase):
 
     def test_a_report_with_more_links_than_are_read(self):
         with mock.patch.object(links, "LINKS_MAX", 2):
-            self.assertEqual(self.write("[a](/etc/hosts) [b](https://example.com) [c](/etc/hosts)", "a.txt"),
-                             f"[a] (/etc/hosts) [b] (https://example.com) [c] (/etc/hosts)\n\n- [a.txt]({self.out('a.txt')}) (10 bytes)")
-            self.assertEqual(self.write("[a](/etc/hosts) [b](https://example.com)"), "[a] (/etc/hosts) [b](https://example.com)\n\n"
+            self.assertEqual(self.write(f"[a]({HOSTS}) [b](https://example.com) [c]({HOSTS})", "a.txt"),
+                             f"[a] ({HOSTS}) [b] (https://example.com) [c] ({HOSTS})\n\n- [a.txt]({self.out('a.txt')}) (10 bytes)")
+            self.assertEqual(self.write(f"[a]({HOSTS}) [b](https://example.com)"), f"[a] ({HOSTS}) [b](https://example.com)\n\n"
                              f"- [a.txt]({self.out('a.txt')}) (10 bytes)")
 
     def test_control_characters_go_and_other_characters_stay(self):
@@ -94,7 +94,7 @@ class ReportTests(ReportCase):
     def test_a_long_report_is_cut_and_says_where_the_whole_of_it_is(self):
         with mock.patch.object(report, "TEXT_MAX", 10):
             self.assertEqual(self.write("0123456789abc"), "0123456789\n\n(The report is long. The whole of it is in "
-                                                         f"[result.md]({self.folder}/result.md).)")
+                                                         f"[result.md]({self.folder.as_posix()}/result.md).)")
 
     def test_how_it_ended_and_the_notes(self):
         self.assertEqual(self.write("I need the font.", status="blocked", notes=["one.", "two."]),

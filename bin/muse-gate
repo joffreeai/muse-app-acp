@@ -3,7 +3,7 @@
 
 sshd starts it with the account's name, and puts the command that Muse sent in $SSH_ORIGINAL_COMMAND. It runs one of six
 verbs inside that account's own folder, or refuses. A key that opens a shell gives the verb's words after the name.
-`muse_subagent/gate.py` says what each verb does, and `muse-subagent setup` prints the key's line. Python 3.9 standard library only.
+`muse_subagent/gate.py` says what each verb does, and `muse-subagent allow` writes the key's line. Python 3.9 standard library only.
 """
 import os
 import sys
@@ -11,7 +11,8 @@ import sys
 # The package sits beside bin/. sshd gives a forced command a minimal environment, so nothing else is assumed.
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir))
 
-from muse_subagent import gate  # noqa: E402
+from muse_subagent import gate, system  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(gate.main(sys.argv[1:]))
+    system.write_plainly()
+    os._exit(gate.main(sys.argv[1:]))           # at once: a thread may still be waiting for Muse to send something

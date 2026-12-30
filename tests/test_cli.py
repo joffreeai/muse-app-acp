@@ -1,4 +1,5 @@
-"""The command's tests: what `setup` and `status` print, the exit codes, and both programs run as T3 Code and sshd run them.
+"""The command's tests: what `setup`, `message` and `status` print, the exit codes, and both programs run as clients and sshd run
+them. tests/test_connect.py has more on `message`, and `allow`.
 
     python3 -m unittest discover -s tests -v
 """
@@ -7,42 +8,45 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from support import SKILL, AccountTestCase, FakeStdin, cli, config, fake_key
-from muse_subagent import keys
+from support import SKILL, WINDOWS, AccountTestCase, config, connect
 
 
 class SetupTests(AccountTestCase):
-    def test_no_key_makes_the_folder_and_says_what_comes_next(self):
-        run = self.cli("setup", "muse-2")
-        self.assertEqual((run.code, run.out), (0, b""))
+    def test_it_makes_the_folder_and_says_how_to_add_muse_to_each_client(self):
+        with mock.patch.object(config, "is_new_enough", return_value=True):
+            run = self.cli("setup", "muse-2")
+        self.assertEqual((run.code, run.err), (0, ""))
         self.assertTrue(self.account().is_set_up())
-        self.assertIn(f"the account's folder is ready: {self.home}/muse-tasks/muse-2\n", run.err)
-        self.assertIn(f"{SKILL}/bin/muse-subagent setup muse-2 < {self.home}/muse-tasks/muse-2/key.pub\n", run.err)
-        program = f"{SKILL}/bin/muse-subagent"
-        self.assertIn(f"    claude mcp add --scope user muse-2 -- {program} mcp muse-2 --wait 3600\n", run.err)
-        self.assertIn(f'    [mcp_servers.muse-2]\n    command = "{program}"\n    args = ["mcp", "muse-2", "--wait", "3600"]\n'
-                      f'    tool_timeout_sec = 3900\n', run.err)
-        self.assertIn(f"    command: {program}\n    arguments: acp, and muse-2\n", run.err)
+        self.assertIn(f"The account's folder is ready: {self.home / 'muse-tasks' / 'muse-2'}\n", run.text)
+        *python, script = config.program("muse-subagent")
+        if not WINDOWS:
+            self.assertIn(f"    claude mcp add --scope user muse-2 -- {script} mcp muse-2 --wait 3600\n", run.text)
+            self.assertIn(f'    [mcp_servers.muse-2]\n    command = "{script}"\n    args = ["mcp", "muse-2", "--wait", "3600"]\n'
+                          f'    tool_timeout_sec = 3900\n', run.text)
+            self.assertIn(f"    command: {script}\n    arguments, each in a row of its own: acp and muse-2\n", run.text)
+            return
+        python, script = (word.replace("\\", "/") for word in (*python, script))
+        self.assertRegex(run.text, r"    claude mcp add --scope user muse-2 '--' '?[A-Z]:/\S.*/python\S*?'? '?[A-Z]:/\S.*/bin/muse-subagent'? mcp ")
+        self.assertIn(f'    [mcp_servers.muse-2]\n    command = "{python}"\n    args = ["{script}", "mcp", "muse-2", "--wait", "3600"]\n', run.text)
+        self.assertRegex(run.text, r"    command: [A-Z]:\\.*\n    arguments, each in a row of its own: [A-Z]:\\.*\\bin\\muse-subagent and acp and muse-2\n")
 
-    def test_a_key_on_stdin_prints_exactly_the_line_on_stdout(self):
-        key = fake_key(comment="muse-2")
-        run = self.cli("setup", "muse-2", stdin=key)
-        self.assertEqual(run.code, 0, run.err)
-        self.assertEqual(run.lines, [f'from="{keys.TAILSCALE}",restrict,command="{SKILL}/bin/muse-gate muse-2" ssh-ed25519 {key.split()[1]} muse-2'])
-        self.assertIn("SHA256:", run.err)
-        self.assertIn("never changes that file", run.err)
-        self.assertNotIn(key.split()[1], run.err, "the key itself is not echoed to stderr")
-        self.assertFalse((self.home / ".ssh").exists())
+    def test_a_python_that_is_not_the_system_s_comes_before_the_program(self):
+        with mock.patch.object(config, "program", return_value=["/opt/my python/python3", "/opt/muse/bin/muse-subagent"]):
+            run = self.cli("setup", "muse-2")
+        self.assertIn("muse-2 -- '/opt/my python/python3' /opt/muse/bin/muse-subagent mcp muse-2 --wait 3600\n" if not WINDOWS else
+                      "muse-2 '--' '/opt/my python/python3' /opt/muse/bin/muse-subagent mcp muse-2 --wait 3600\n", run.text)
+        self.assertIn('    command = "/opt/my python/python3"\n    args = ["/opt/muse/bin/muse-subagent", "mcp", ', run.text)
+        self.assertIn("    command: /opt/my python/python3\n    arguments, each in a row of its own: /opt/muse/bin/muse-subagent and acp and muse-2\n",
+                      run.text)
 
-    def test_what_is_wrong_is_exit_1_and_changes_nothing(self):
-        cases = {"another kind of key": ("muse-2", "ssh-rsa AAAA x\n", "ssh-ed25519"), "too much": ("muse-2", "x" * 9000, "too much text"),
-                 "a name that is a path": ("../muse-2", "", "not an account's name"), "a name with a capital": ("Muse-2", "", "not an account's name")}
-        for label, (name, stdin, reason) in cases.items():
-            with self.subTest(label):
-                run = self.cli("setup", name, stdin=stdin)
+    def test_a_name_that_is_wrong_is_exit_1_and_changes_nothing(self):
+        for name in ("../muse-2", "Muse-2"):
+            with self.subTest(name):
+                run = self.cli("setup", name)
                 self.assertEqual((run.code, run.out), (1, b""))
-                self.assertIn(reason, run.err)
+                self.assertIn("not an account's name", run.err)
         self.assertFalse((self.home / "muse-tasks").exists())
 
     def test_a_second_time_changes_nothing(self):
@@ -51,6 +55,32 @@ class SetupTests(AccountTestCase):
         before = self.tree(self.home)
         self.assertEqual(self.cli("setup", "muse-2").code, 0)
         self.assertEqual(self.tree(self.home), before)
+
+
+class MessageTests(AccountTestCase):
+    def message(self, *words, copied=True):
+        """`message`, with a stand-in for the clipboard. Returns the run, and what is on the clipboard."""
+        clipboard = []
+        with mock.patch.object(connect, "copy", side_effect=lambda text: copied and clipboard.append(text) is None):
+            return self.cli("message", "muse-2", *words), clipboard
+
+    def test_it_goes_on_the_clipboard(self):
+        run, clipboard = self.message("setup")
+        self.assertEqual((run.code, run.out), (0, b""))
+        self.assertIn("the message is on the clipboard", run.err)
+        self.assertIn("as `muse-2`", clipboard[0])
+
+    def test_it_is_printed_on_request_and_when_there_is_no_clipboard(self):
+        run, clipboard = self.message("hook", "--print")
+        self.assertEqual((clipboard, run.err, run.text), ([], "", (SKILL / "muse-side" / "hook-message.md").read_text(encoding="utf-8")))
+        run, _ = self.message("hook", copied=False)
+        self.assertIn("there is no clipboard here", run.err)
+        self.assertTrue(run.text.startswith("# Your hook\n"))
+
+    def test_the_address_is_shown_too_so_that_the_agent_can_check_it(self):
+        with mock.patch.object(connect, "address", return_value="- user name: me\n"):
+            run, clipboard = self.message("address")
+        self.assertEqual((clipboard, run.lines), (["- user name: me\n"], ["- user name: me"]))
 
 
 class StatusTests(AccountTestCase):
@@ -94,75 +124,43 @@ class StatusTests(AccountTestCase):
 
 class UsageTests(AccountTestCase):
     def test_usage_mistakes_are_exit_2(self):
-        for argv in ([], ["submit"], ["acp"], ["mcp"], ["setup"], ["status", "muse-1"], ["setup", "muse-1", "--json"], ["mcp", "muse-1", "--wait", "x"]):
+        for argv in ([], ["submit"], ["acp"], ["mcp"], ["setup"], ["allow"], ["status", "muse-1"], ["setup", "muse-1", "--json"],
+                     ["mcp", "muse-1", "--wait", "x"], ["message", "muse-1"], ["message", "muse-1", "other"], ["allow", "muse-1", "--yes"]):
             with self.subTest(argv=argv):
                 self.assertEqual(self.cli(*argv).code, 2)
 
     def test_a_name_that_is_none_is_refused(self):
-        for command in ("acp", "mcp"):
+        for command, *more in (["acp"], ["mcp"], ["allow"], ["message", "setup"]):
             with self.subTest(command):
-                run = self.cli(command, "../muse-1")
+                run = self.cli(command, "../muse-1", *more, terminal=True)
                 self.assertEqual((run.code, run.out), (1, b""))
 
 
-class ReadPipedTests(AccountTestCase):
-    def test_a_stand_in_is_read(self):
-        self.assertEqual(cli.read_piped(FakeStdin("key\n")), "key\n")
-        self.assertIsNone(cli.read_piped(FakeStdin("")))
-        self.assertIsNone(cli.read_piped(FakeStdin("  \n")))
-
-    def test_a_file_is_read(self):
-        path = self.file("key.pub", fake_key())
-        with open(path, encoding="utf-8") as handle:
-            self.assertEqual(cli.read_piped(handle), fake_key())
-
-    def test_a_terminal_or_dev_null_gives_nothing_and_does_not_wait(self):
-        with open(os.devnull, encoding="utf-8") as handle:
-            self.assertIsNone(cli.read_piped(handle))
-
-    def test_a_pipe_with_data_is_read_and_an_idle_pipe_is_not_waited_for(self):
-        read_end, write_end = os.pipe()
-        os.write(write_end, fake_key().encode())
-        os.close(write_end)
-        with os.fdopen(read_end, encoding="utf-8") as handle:
-            self.assertEqual(cli.read_piped(handle), fake_key())
-        read_end, write_end = os.pipe()
-        try:
-            with os.fdopen(read_end, encoding="utf-8") as handle:
-                self.assertIsNone(cli.read_piped(handle))
-        finally:
-            os.close(write_end)
-
-
 class ProgramTests(AccountTestCase):
-    """The two programs, started the way T3 Code and sshd start them, with only a HOME and a PATH."""
+    """The two programs, started the way T3 Code and sshd start them, with next to nothing in the environment."""
 
-    def setUp(self):
-        super().setUp()
-        self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
-
-    def muse_subagent(self, *argv, stdin=""):
-        return subprocess.run([str(SKILL / "bin" / "muse-subagent"), *argv], input=stdin, capture_output=True, text=True, env=self.env, timeout=60)
+    def muse_subagent(self, *argv):
+        return subprocess.run([*config.program("muse-subagent"), *argv], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                              env=self.bare_environment(), timeout=60)
 
     def muse_gate(self, command, stdin=b""):
-        return subprocess.run([str(SKILL / "bin" / "muse-gate"), "muse-2"], input=stdin, capture_output=True,
-                              env={**self.env, "SSH_ORIGINAL_COMMAND": command}, timeout=60)
+        return subprocess.run([*config.program("muse-gate"), "muse-2"], input=stdin, capture_output=True,
+                              env=self.bare_environment(SSH_ORIGINAL_COMMAND=command), timeout=60)
 
     def test_help_for_every_command(self):
-        for command in (None, "acp", "mcp", "setup", "status"):
+        for command in (None, "acp", "mcp", "setup", "message", "allow", "status"):
             with self.subTest(command=command):
                 done = self.muse_subagent(*([command] if command else []), "--help")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("usage: muse-subagent", done.stdout)
 
     def test_setting_an_account_up_and_a_message_all_the_way_through(self):
-        done = self.muse_subagent("setup", "muse-2", stdin=fake_key())
+        done = self.muse_subagent("setup", "muse-2")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.startswith(f'from="{keys.TAILSCALE}",restrict,command="{SKILL}/bin/muse-gate muse-2" ssh-ed25519 '), done.stdout)
         self.alive()
         script = self.file("site/script.txt", b"hello")
-        client = subprocess.Popen([str(SKILL / "bin" / "muse-subagent"), "acp", "muse-2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  env=self.env, cwd=script.parent)
+        client = subprocess.Popen([*config.program("muse-subagent"), "acp", "muse-2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=self.bare_environment(), cwd=script.parent)
 
         def ask(number, method, **params):
             client.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}).encode() + b"\n")
@@ -192,7 +190,7 @@ class ProgramTests(AccountTestCase):
         said, result = hear(3)
         self.assertEqual(result, {"stopReason": "end_turn"})
         path = self.account().root / "done" / task_id / "out" / "shout.txt"
-        self.assertEqual(said[-1]["content"]["text"], f"Done.\n\n- [shout.txt]({path}) (5 bytes)")
+        self.assertEqual(said[-1]["content"]["text"], f"Done.\n\n- [shout.txt]({path.as_posix()}) (5 bytes)")
         self.assertEqual(path.read_bytes(), b"HELLO")
         client.stdin.close()
         self.assertEqual(client.wait(20), 0)
@@ -200,8 +198,8 @@ class ProgramTests(AccountTestCase):
         self.assertIn("muse-2", self.muse_subagent("status").stdout)
 
     def test_it_also_runs_on_the_python_that_runs_the_tests(self):
-        done = subprocess.run([sys.executable, str(SKILL / "bin" / "muse-subagent"), "setup", "muse-2"], capture_output=True, text=True,
-                              env=self.env, timeout=60)
+        done = subprocess.run([sys.executable, str(SKILL / "bin" / "muse-subagent"), "setup", "muse-2"], stdin=subprocess.DEVNULL,
+                              capture_output=True, encoding="utf-8", env=self.bare_environment(), timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(config.Account("muse-2").is_set_up())
 

@@ -1,6 +1,6 @@
 """What the tests share: a home folder of their own, accounts in it, and ways to run the gate, the agent and the command.
 
-Every test runs with HOME pointing at a fresh temporary folder, so that nothing it does can reach the real accounts or
+Every test runs with a fresh temporary folder as the home folder, so that nothing it does can reach the real accounts or
 ~/.ssh. No test uses the network: opening a socket fails the test.
 """
 import base64
@@ -9,6 +9,7 @@ import io
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,11 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL))
 
-from muse_subagent import (acp, allowance, cli, config, conversation, follow, gate, jsonrpc, links, mcp, paths, prompt, report, runs,  # noqa: E402
-                           t3, tasks)
+from muse_subagent import (acp, allowance, cli, config, connect, conversation, follow, gate, jsonrpc, links, mcp, paths,  # noqa: E402
+                           prompt, report, runs, system, t3, tasks)
+
+WINDOWS = system.WINDOWS
+HOSTS = "C:/Windows/System32/drivers/etc/hosts" if WINDOWS else "/etc/hosts"      # a file that every computer has, in no project
 
 KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 # The lines around a private key, each in two pieces, so that no scanner takes a test file for a file that holds one.
@@ -53,17 +57,13 @@ class Run:
 
 
 class FakeStdin:
-    """A stand-in for sys.stdin: text for `read`, bytes for `buffer`, and no file descriptor."""
+    """A stand-in for sys.stdin: bytes for `buffer`, and no terminal unless a test says so."""
 
-    def __init__(self, text=""):
-        self.buffer = io.BytesIO(text.encode("utf-8"))
-        self._text = io.StringIO(text)
+    def __init__(self, text="", terminal=False):
+        self.buffer, self.terminal = io.BytesIO(text.encode("utf-8")), terminal
 
-    def read(self, size=-1):
-        return self._text.read(size)
-
-    def fileno(self):
-        raise io.UnsupportedOperation("fileno")
+    def isatty(self):
+        return self.terminal
 
 
 class Client:
@@ -125,20 +125,44 @@ def no_socket(*args, **kwargs):
     raise AssertionError("a test tried to open a network connection")
 
 
+def symlink(*args, make=os.symlink, **kwargs):
+    """`os.symlink`, for Windows, where a user needs a right for it."""
+    try:
+        make(*args, **kwargs)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        raise unittest.SkipTest("Windows lets this user make no symlinks: turn on Developer Mode") from None
+
+
 class AccountTestCase(unittest.TestCase):
-    """HOME is a temporary folder; `self.home` is its real path."""
+    """The home folder is a temporary one; `self.home` is its real path."""
 
     maxDiff = None
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="muse-subagent-test-")
-        self.addCleanup(self.tmp.cleanup)
+        where = Path.home() if WINDOWS else None                    # Windows' temporary folder is in a hidden one: no place for a project
+        self.tmp = tempfile.TemporaryDirectory(prefix="muse-subagent-test-", dir=where)
+        self.addCleanup(system.patiently, self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        for patcher in (mock.patch.dict(os.environ, {"HOME": str(self.home)}),
+        for patcher in (mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
                         mock.patch.object(socket.socket, "connect", no_socket),
-                        mock.patch.object(socket, "create_connection", no_socket)):
+                        mock.patch.object(socket, "create_connection", no_socket),
+                        *([mock.patch.object(os, "symlink", symlink)] if WINDOWS else [])):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def bare_environment(self, **more):
+        """What a program gets that sshd starts: next to nothing."""
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        if WINDOWS:
+            env = {"USERPROFILE": str(self.home), "SYSTEMROOT": os.environ["SYSTEMROOT"], "PATH": os.environ["SYSTEMROOT"] + r"\System32"}
+        return {**env, **more}
+
+    def assertMode(self, path, mode):
+        """Who may do what with a file. On Windows, that is not in its mode."""
+        if not WINDOWS:
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), mode, path)
 
     # --- the accounts
 
@@ -225,10 +249,10 @@ class AccountTestCase(unittest.TestCase):
         """`finish <words>` with the result and its size."""
         return self.gate(f"finish {words} {len(result)}", result, **more)
 
-    def cli(self, *argv, stdin=""):
+    def cli(self, *argv, terminal=False):
         """One `muse-subagent` call, in this process."""
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", FakeStdin(stdin)):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", FakeStdin(terminal=terminal)):
             code = cli.main(list(argv))
         return Run(code, out.getvalue().encode("utf-8"), err.getvalue())
 
@@ -245,4 +269,4 @@ class AccountTestCase(unittest.TestCase):
     def tree(self, folder):
         """Every file and folder under a folder, as sorted relative paths: for "nothing changed" checks."""
         folder = Path(folder)
-        return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+        return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))

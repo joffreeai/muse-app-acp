@@ -1,7 +1,7 @@
 """The path rules and the safe file operations that `muse-gate` and `muse-subagent` share.
 
 One set of rules, so that Muse can fetch every file that goes into a task, and every file that Muse sends back can be read
-here. Nothing here follows a symlink: a path is checked part by part with `lstat`, and a file is opened with `O_NOFOLLOW`.
+here. Nothing here follows a symlink: a path is checked part by part with `lstat`, and `system.open_file` opens none.
 
 Python 3.9 standard library only.
 """
@@ -13,7 +13,7 @@ import secrets
 import stat
 import unicodedata
 
-from . import config
+from . import config, system
 
 MAX_RELPATH = 255          # bytes, of the whole path
 MAX_DEPTH = 8              # levels, the file's name included
@@ -61,11 +61,20 @@ def split_relpath(text):
     for part in parts:
         if part in ("", ".", ".."):
             raise Refused("a path has no empty part, no . and no ..")
+        if not system.is_name(part):
+            raise Refused(f"on your owner's computer, which runs Windows, no file can be called {clean(part)!r}: give this file another name")
     return parts
 
 
+def check_length(path):
+    """A path that is too long for most programs of this computer is refused. A folder must leave room for a short name in it."""
+    if system.PATH_MAX and (len(str(path)) > system.PATH_MAX or len(os.path.dirname(path)) > system.PATH_MAX - 12):
+        raise Refused(f"the name {clean(os.path.basename(path), 40)!r} makes its path longer than {system.PATH_MAX} characters, "
+                      f"and Windows can't open such a file: give it a shorter name")
+
+
 def one_name(text):
-    """A file's name as a disk may see it: on a Mac, `Logo.png` and `logo.png` are one file."""
+    """A file's name as a disk may see it: on a Mac and on Windows, `Logo.png` and `logo.png` are one file."""
     return unicodedata.normalize("NFC", text).casefold()
 
 
@@ -75,7 +84,7 @@ def lstat_of(path, what):
         info = os.lstat(path)
     except FileNotFoundError:
         raise Refused(f"no such {what}") from None
-    if stat.S_ISLNK(info.st_mode):
+    if system.is_link(info):
         raise Refused(f"a symlink where {what} was expected")
     return info
 
@@ -105,9 +114,11 @@ def open_regular(path, what="file"):
     file, is refused."""
     try:
         # O_NONBLOCK: opening a named pipe for reading would otherwise wait for a writer that never comes.
-        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        handle = system.open_file(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except IsADirectoryError:
+        raise Refused(f"not a regular file: {what}") from None
     except OSError as error:
-        if error.errno in (errno.ELOOP, errno.EMLINK):          # O_NOFOLLOW met a symlink
+        if error.errno in (errno.ELOOP, errno.EMLINK):          # it is a symlink
             raise Refused(f"a symlink where {what} was expected") from None
         raise
     if not stat.S_ISREG(os.fstat(handle).st_mode):
@@ -163,7 +174,7 @@ def files_under(folder, what="the task's files"):
             path = os.path.join(current, entry)
             relative = prefix + entry
             info = os.lstat(path)
-            if stat.S_ISLNK(info.st_mode):
+            if system.is_link(info):
                 raise Refused(f"a symlink is among {what}")
             if stat.S_ISDIR(info.st_mode):
                 visit(path, relative + "/")
@@ -202,21 +213,26 @@ def atomic_write(path, data, mode=0o600):
     if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
         raise Refused(f"not a regular file: {os.path.basename(path)}")
     temp = temp_name(os.path.dirname(path), os.path.basename(path)[:40])
-    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    handle = system.open_file(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)
-        os.replace(temp, path)
+        system.patiently(os.replace, temp, path)
     except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
+        remove(temp)
         raise
 
 
+def remove(path):
+    """Remove a file, if that is possible now."""
+    try:
+        system.patiently(os.unlink, path)
+    except OSError:
+        pass
+
+
 def make_private_folders(path):
-    """Make a folder and any parents it lacks, each with mode 0700. A folder that is there is left as it is."""
+    """Make a folder and any parents it lacks, for the user alone. A folder that is there is left as it is."""
     missing = []
     current = str(path)
     while current and not os.path.lexists(current):
@@ -227,7 +243,7 @@ def make_private_folders(path):
         current = parent
     for folder in reversed(missing):
         try:
-            os.mkdir(folder, 0o700)
+            os.mkdir(folder, system.PRIVATE)
         except FileExistsError:                 # another call made it a moment ago
             if not os.path.isdir(folder):
                 raise
@@ -265,10 +281,6 @@ def task_folders(folder):
         return []
     found = []
     for name in names:
-        if config.is_id(name):
-            try:
-                if stat.S_ISDIR(os.lstat(os.path.join(str(folder), name)).st_mode):
-                    found.append(name)
-            except FileNotFoundError:
-                continue
+        if config.is_id(name) and config.is_real_folder(os.path.join(str(folder), name)):
+            found.append(name)
     return sorted(found)

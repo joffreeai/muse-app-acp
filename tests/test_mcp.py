@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from support import SKILL, AccountTestCase, Client, config, gate, jsonrpc, mcp, runs, tasks
+from support import HOSTS, SKILL, AccountTestCase, Client, config, gate, jsonrpc, mcp, runs, tasks
 
 VERSION, CAPABILITIES = mcp.PREFIX + "protocolVersion", mcp.PREFIX + "clientCapabilities"
 NAMES = ["muse_delegate", "muse_result", "muse_cancel", "muse_status"]
@@ -423,11 +423,11 @@ class RefusedTests(McpCase):
     def test_files_that_may_not_go(self):
         self.file("site/.env", "SECRET")
         self.file("elsewhere/notes.txt", "x")
-        self.assertIn("/etc/hosts is outside this project", self.refused(task="Read it.", files=["/etc/hosts"]))
+        self.assertIn(f"{os.path.normpath(HOSTS)} is outside this project", self.refused(task="Read it.", files=[HOSTS]))
         self.assertIn("is outside this project", self.refused(task="Read it.", files=["../elsewhere/notes.txt"]))
         self.assertIn("is hidden", self.refused(task="Read it.", files=[".env"]))
         self.assertIn("there is no file ", self.refused(task="Read it.", files=["none.txt"]))
-        self.assertIn("is outside this project", self.refused(task="Read [this](/etc/hosts)."), "a link in the text sends a file too")
+        self.assertIn("is outside this project", self.refused(task=f"Read [this]({HOSTS})."), "a link in the text sends a file too")
 
     def test_a_file_that_the_text_only_names(self):
         """Muse would find out after minutes that it lacks the file, so the agent hears it at once."""

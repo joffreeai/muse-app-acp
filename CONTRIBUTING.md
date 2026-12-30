@@ -4,9 +4,23 @@ Pull requests and setup reports are welcome.
 
 ## Help we want
 
-- **Other setups.** If you try it on Windows or Linux, with several Muse accounts, or in a client that [the README](README.md#whats-tested) does not name, open a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md): what worked, and what broke.
+- **Other setups.** If you try something that is [not tested yet](#what-is-tested), open a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md): what worked, and what broke.
 - **Fixes** for what you find.
-- **Shorter and clearer texts.**
+- **Shorter and clearer texts.** The README is there in English and in Traditional Chinese. If you can write only one of them, say so in the pull request.
+
+## What is tested
+
+**With the real Muse,** in December 2026, on a Mac (macOS 27.2) with one account on the free plan: Claude Code 2.1.341 and T3 Code 0.1.17.
+
+**With a stand-in for Muse:**
+
+- **On every change,** GitHub does the setup, and whole tasks over the computer's own SSH server, on Windows 11, Windows Server 2025, Ubuntu 24.04 and 26.04, and macOS 26.
+- **Over the real Tailscale** (1.102.4), once: on Windows 11, Windows Server 2025, and Ubuntu 24.04 and 26.04.
+- **Codex** 0.180.0 on Windows and Linux, once, with OpenAI's open model `gpt-oss:20b`: also a task of seven minutes in one call.
+- **Claude Code** 2.1.358 on Windows: only its connection to this program.
+- **The official MCP client library** 2.6.0, with protocol versions 2025-11-25 and 2026-07-28.
+
+**Not tested:** the real Muse with a Windows or Linux computer, T3 Code on these, Codex on a Mac, Linux in WSL, several Muse accounts at once, and other clients.
 
 ## Before you open a pull request
 

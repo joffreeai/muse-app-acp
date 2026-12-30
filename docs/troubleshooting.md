@@ -9,15 +9,15 @@ Start with `muse-subagent status`. It says how each account stands, and why it c
 | `Muse account muse-1 can't be used: it is not set up` | The account has no folder on this computer | Do the steps of [Set up](setup.md) |
 | `can't take a task now: 97% of its weekly allowance is used` | From 95% on, Muse gets no new task | Use another agent until the time that the message gives |
 | `can't take a task now: Muse last asked for work 60 minutes ago` | Your computer slept, its SSH server or Tailscale is off, Muse's hook has stopped, or the Tailscale key of a device has expired | Run `muse-subagent message muse-1 address`: it says when the server or Tailscale is off. [Tailscale's list](https://login.tailscale.com/admin/machines) says which key has expired. Then ask Muse to run `~/workspace/muse-subagent/gate watch < /dev/null`, and to tell you what it prints |
-| `can't take a task now: Muse has not asked for work yet` | The hook is not installed | Step 7 of [Set up](setup.md) |
+| `can't take a task now: Muse has not asked for work yet` | Muse never connected, or its hook is not installed | Step 6 of [Set up](setup.md), and then step 7 |
 | `can't take a task now: Muse did not start after 2 wakes` | The hook reaches your computer, but Muse's agent does not start | Open Muse. It may ask you for an approval, or show an error |
 | `can't take a task now: you stopped it` | There is a file `STOP` in the account's folder | Remove it |
-| `is outside this project` | The file is not in the project's folder | Copy it there or to a temporary folder, and send the copy |
-| `is in no project` | Your client was started in a hidden folder, or in one that holds far more than a project, such as your home folder | Start it in the project's folder, or copy the file to a temporary folder and send the copy |
-| `is hidden, or in a hidden folder` | Hidden files often hold secrets, so they never go | If it holds none, copy it under a name that is not hidden, and send the copy |
+| `is outside this project` | The file is not in the project's folder | If the user lets it go to Meta's servers, copy it to a temporary folder, and send the copy |
+| `is in no project` | Your client was started in a hidden folder, or in one that holds far more than a project, such as your home folder | Start it in the project's folder. Or, if the user lets the file go to Meta's servers, copy it to a temporary folder, and send the copy |
+| `is hidden, or in a hidden folder` | Hidden files often hold secrets, so they never go | If it holds none, and the user lets it go to Meta's servers, copy it under a name that is not hidden, and send the copy |
 | `there is no file ...` | A path such as `art/logo.png` is read from the project's folder. Or the task lists a file that Muse is to make | Give the full path, or leave the file out |
 | `is on another computer` | On Windows, no file goes from a path such as `\\server\share` | Copy it into the project's folder, and send the copy |
-| `Muse would not get ...`, or `Note: Muse did not get ...` in a reply | The task names a file that does not go with it | Put its path in `files`. In T3 Code, link it, as in `[script.txt](script.txt)` |
+| `Muse would not get ...`, or `Note: Muse did not get ...` in a reply | The task names a file that does not go with it | Link it in the task's text, as in `[script.txt](script.txt)`, or put its path in `files` |
 | `Muse is blocked`, because it may not use your accounts | An agent wrote the task, and only you may ask for that | Type it to Muse yourself in T3 Code, or ask Muse in its own app |
 | `Muse did not do this task`, after a report that says `its 6 runs were over` | The task was too long | The files that came are in the reply. Ask for the rest in the next message |
 | Claude Code or Codex has no Muse tools | It was open already, or could not start the server | Start a new session. `claude mcp get muse-1` and `codex mcp get muse-1` show the command that they run: run it yourself, and see what it says |

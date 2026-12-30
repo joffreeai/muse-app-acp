@@ -319,11 +319,13 @@ class ClaimTests(GateCase):
         self.claimed("task-one", wakes=2, started=False)
         self.assertRefused(self.gate("claim task-one 3"), "another run has this task")
         self.assertRefused(self.gate("claim task-one abc"), "another run has this task")
-        run = self.gate("claim task-one 1")
-        self.assertEqual(run.code, 0, run.err)
-        self.assertIn("This is run 1 of at most 6.", run.lines[0])
-        self.assertRefused(self.gate("claim task-one 2"), "another run has this task")
-        self.assertEqual(self.gate("claim task-one 1").lines, run.lines, "it may ask again")
+        now = config.now_utc()
+        with mock.patch.object(config, "now_utc", new=lambda: now):         # the clock stands still: the text has the time
+            run = self.gate("claim task-one 1")
+            self.assertEqual(run.code, 0, run.err)
+            self.assertIn("This is run 1 of at most 6.", run.lines[0])
+            self.assertRefused(self.gate("claim task-one 2"), "another run has this task")
+            self.assertEqual(self.gate("claim task-one 1").lines, run.lines, "it may ask again")
 
         folder = self.claimed("task-two", wakes=0)
         self.assertRefused(self.gate("claim task-two 0"), "another run has this task")

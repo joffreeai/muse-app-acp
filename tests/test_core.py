@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PEM_HEAD, PEM_TAIL, SKILL, WINDOWS, AccountTestCase, config, fake_key, paths
+from support import PEM_HEAD, PEM_TAIL, SKILL, WINDOWS, AccountTestCase, config, fake_key, paths, system
 from muse_subagent import keys
 
 
@@ -234,6 +234,21 @@ class AccountTests(AccountTestCase):
                 with self.subTest(name=name, there=there), mock.patch.object(config, "is_new_enough", return_value=there):
                     self.assertEqual(config.program(name), [script] if there and not WINDOWS else [python, script])
             self.assertTrue(os.access(script, os.X_OK))
+
+    def test_a_command_for_the_shells_of_windows(self):
+        """PowerShell takes a curly quote for a straight one, and a line that begins with a quote for a text."""
+        names = ["C:/my work/Zoë", "C:/my work/Zoë O’Brien/it's", "‘a‚ ‛b", "x y", ""]
+        with mock.patch.object(system, "WINDOWS", True):
+            self.assertEqual(config.quoted(*names, r"C:\plain"), """'C:/my work/Zoë' "C:/my work/Zoë O’Brien/it's" "‘a‚ ‛b" 'x y' '' C:/plain""")
+            self.assertEqual(config.quoted("O'Brien's $5"), "'O''Brien''s $5'")
+            self.assertEqual([config.command(name, "mcp")[:3] for name in names[:2]], ["& '", '& "'])
+        if WINDOWS:
+            words = [sys.executable, "-c", "import sys; print(ascii(sys.argv[1:]))", *names[:-1]]          # PowerShell 5.1 drops an empty one
+            for shell in (["powershell", "-NoProfile", "-Command", config.command(*words)],
+                          [r"C:\Program Files\Git\bin\bash.exe", "-c", config.quoted(*words)]):
+                with self.subTest(shell):
+                    done = subprocess.run(shell, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                    self.assertEqual(done.stdout.strip(), ascii(names[:-1]), done.stderr)
 
     def test_a_python_is_new_enough_when_it_runs_and_says_so(self):
         self.assertTrue(config.is_new_enough(sys.executable))

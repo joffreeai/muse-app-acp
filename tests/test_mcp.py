@@ -414,11 +414,20 @@ class RefusedTests(McpCase):
                                   ({"task": "x", "wait": "no"}, "`wait` must be true or false")):
             with self.subTest(arguments):
                 self.assertIn(reason, self.refused(**arguments))
-        self.assertIn("muse_result needs `id`", self.refused("muse_result"))
+        for nothing in ({}, {"id": None}, {"id": ""}):
+            self.assertIn("muse_result needs `id`", self.refused("muse_result", **nothing))
         self.assertIn("has no task", self.refused("muse_result", id="../../x"))
         self.assertIn("has no task", self.refused("muse_cancel", id="task-none"))
         error = self.client.answer(self.client.send("tools/call", {"name": "muse_status", "arguments": ["x"]}))["result"]
         self.assertTrue(error["isError"])
+
+    def test_an_argument_that_a_model_fills_with_nothing_is_left_out(self):
+        """gpt-oss, in Codex, wrote null for each argument that it did not need."""
+        for nothing in (None, ""):
+            with self.subTest(nothing=nothing):
+                number = self.client.use("muse_delegate", task="Make a logo.", files=[], follows=nothing, wait=nothing)
+                self.do()
+                self.assertFalse(self.client.got(number)[1])
 
     def test_files_that_may_not_go(self):
         self.file("site/.env", "SECRET")
@@ -426,7 +435,7 @@ class RefusedTests(McpCase):
         self.assertIn(f"{HOSTS} is outside this project", self.refused(task="Read it.", files=[HOSTS]))
         self.assertIn("is outside this project", self.refused(task="Read it.", files=["../elsewhere/notes.txt"]))
         self.assertIn("is hidden", self.refused(task="Read it.", files=[".env"]))
-        self.assertIn("there is no file ", self.refused(task="Read it.", files=["none.txt"]))
+        self.assertRegex(self.refused(task="Write pong.txt.", files=["pong.txt"]), "there is no file .*pong.txt. If Muse is to make it, do not list")
         self.assertIn("is outside this project", self.refused(task=f"Read [this]({HOSTS})."), "a link in the text sends a file too")
 
     def test_a_file_that_the_text_only_names(self):

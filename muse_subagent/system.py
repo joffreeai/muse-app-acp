@@ -7,16 +7,20 @@
   printer (`is_name`, `as_name`).
 - **Links.** Windows has a second kind of link to a folder, the junction, which looks like a folder (`is_link`).
 - **Other computers.** To ask Windows whether `\\\\server\\share\\file` is there signs in to that server, with a hash of the
-  user's password. So a path that comes from a text is looked at first (`is_elsewhere`).
+  user's password. So a path that comes from a text is looked at first (`is_elsewhere`), and Muse can't send a file that
+  makes Windows do it by itself (`acts_alone`).
+- **Downloads.** Windows warns before it runs a file that came from elsewhere, but only when it is told so (`mark_as_download`).
 
 Python 3.9 standard library only. Tests: tests/test_system.py.
 """
+import contextlib
 import errno
 import os
 import re
 import stat
 import sys
 import time
+from pathlib import Path
 
 WINDOWS = os.name == "nt"
 
@@ -36,6 +40,8 @@ LOCK_AGAIN = 0.02                                         # seconds
 NAME_SURROGATE = 0x20000000                               # in a reparse tag: it is a link to something else
 BAD_IN_NAMES_RE = re.compile(r'[<>:"|?*\\/\x00-\x1f]')
 DEVICE_RE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?: *\..*)?", re.I | re.S)
+# Windows reads these as soon as it shows the folder that they are in. They can name an icon, or a place, on another computer.
+ACTS_ALONE_RE = re.compile(r"desktop\.ini|.*\.(?:lnk|url|website|scf|library-ms|searchconnector-ms|appref-ms|(?:desk)?theme(?:pack)?)", re.I | re.S)
 
 
 def lock(handle, wait=True):
@@ -57,9 +63,9 @@ def lock(handle, wait=True):
         time.sleep(LOCK_AGAIN)
 
 
-def patiently(act, *args):
-    """Do something to a file or a folder. On Windows, try again while another program has it open."""
-    ends = time.monotonic() + PATIENCE
+def patiently(act, *args, seconds=None):
+    """Do something to a file or a folder. On Windows, try again for so long while another program has it open."""
+    ends = time.monotonic() + (PATIENCE if seconds is None else seconds)
     while True:
         try:
             return act(*args)
@@ -86,7 +92,7 @@ def open_file(path, flags, mode=0o600):
 
 def is_link(info):
     """Whether this `os.lstat` is that of a symlink, or of a junction."""
-    return stat.S_ISLNK(info.st_mode) or (WINDOWS and bool(info.st_reparse_tag & NAME_SURROGATE))
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & NAME_SURROGATE)
 
 
 def is_hidden(path):
@@ -113,11 +119,41 @@ def as_name(text):
     return text if is_name(text) else f"_{text}"
 
 
-def is_elsewhere(path, folder):
-    """Whether this path leads to another computer, or to a device, and not to where the folder is. Only on Windows, where
-    the path alone can do that."""
-    drive, home = (os.path.splitdrive(os.path.normpath(one))[0].lower() for one in (path, folder))
-    return WINDOWS and drive != home and re.fullmatch("[a-z]:", drive) is None
+def acts_alone(name):
+    """Whether Windows does something with a file of this name before anybody opens it."""
+    return WINDOWS and ACTS_ALONE_RE.fullmatch(name) is not None
+
+
+def mark_as_download(path):
+    """Tell Windows that a file came from elsewhere, as a browser does: it then warns before it runs the file, and Office opens
+    it without its macros."""
+    if WINDOWS:
+        with contextlib.suppress(OSError), open(f"{path}:Zone.Identifier", "w", encoding="ascii") as stream:          # some disks can't keep it
+            stream.write("[ZoneTransfer]\nZoneId=3\n")
+
+
+def is_elsewhere(path, folder, links=40):
+    """Whether this path leads to another computer, or to a device, and not to where the folder is: by itself, or through one of
+    the links on its way. Only on Windows, where a look at such a place signs in there. The folder must be one of the user's own:
+    this looks at where it is."""
+    if not WINDOWS:
+        return False
+    path = os.path.normpath(path)
+    drive, home = (os.path.splitdrive(one)[0].lower() for one in (path, os.path.normpath(folder)))
+    if drive != home and re.fullmatch("[a-z]:", drive) is None:
+        return True
+    for place in (*map(str, reversed(Path(path).parents)), path):          # from the drive on: nothing behind a link is looked at
+        try:
+            target = os.readlink(place) if is_link(os.lstat(place)) else None
+        except ValueError:                                 # a kind of link that Python can't read
+            return True
+        except OSError:
+            return False                                   # it is not there, and so nothing below it is
+        if target is None or target.lower().startswith("\\\\?\\volume{"):             # that is another disk of this computer
+            continue
+        target = os.path.join(os.path.dirname(place), target.replace("\\\\?\\UNC\\", "\\\\", 1).replace("\\\\?\\", "", 1))
+        return links == 0 or is_elsewhere(target + path[len(place):], os.path.realpath(folder), links - 1)
+    return False
 
 
 def is_gone(error):

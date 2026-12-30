@@ -43,7 +43,7 @@ def until_over(account, task_id, show, stop, new):
         if state["state"] not in ("waiting", "claimed"):
             return tasks.Result(account, task_id)
         view = tasks.look(account)
-        if view["problem"] and not state["working"]:
+        if view["problem"] and not state["working"] and not state["held"]:
             title, since = f"Waiting for Muse: {view['why']}", since or time.monotonic()
             if time.monotonic() - since > patience:
                 tasks.cancel(account, task_id, "failed", f"it was taken back, because {view['why']}")
@@ -59,6 +59,8 @@ def title_of(state):
     if state["state"] == "waiting":
         ahead = state["ahead"]
         return f"Waiting: Muse has {ahead} other task{'s' if ahead > 1 else ''} first" if ahead else "Waiting for Muse to take the task"
+    if state["held"]:
+        return "Muse is done, but another program has a file of the task open. Close it there"
     if state["working"]:
         return "Muse is at work" + (f", run {state['run']}" if state["run"] > 1 else "")
     return "Muse is waking up" if state["run"] == 0 else "Waiting for Muse's next run"

@@ -7,8 +7,12 @@ the whole of it with a real SSH server.
 """
 import base64
 import contextlib
+import errno
+import io
 import json
+import ntpath
 import os
+import re
 import subprocess
 import sys
 import types
@@ -59,7 +63,7 @@ class AllowTests(ConnectCase):
         self.assertEqual(self.keys.read_text(encoding="utf-8"), self.line + "\n")
         for part in (keys.parse_public_key(fake_key(), "muse-2", "d")[2], str(self.keys), self.line, "only over Tailscale"):
             self.assertIn(part, said)
-        self.assertEqual((self.questions, self.said[-1]), (["Add it? Type yes: "], "Muse can connect now."))
+        self.assertEqual((self.questions, self.said[-1]), (["Add it? Type yes: "], "Muse's key is in the list now."))
         self.assertMode(self.keys, 0o600)
         self.assertMode(self.keys.parent, 0o700)
 
@@ -102,6 +106,19 @@ class AllowTests(ConnectCase):
 
         self.allow(answer)
         self.assertEqual(self.keys.read_text(encoding="utf-8"), f"ssh-rsa BBBB me\nssh-rsa DDDD you\n{self.line}\n")
+
+    def test_a_full_disk_costs_the_user_none_of_their_keys(self):
+        old = 'command="/old/muse-gate muse-2" ssh-ed25519 CCCC muse-2\nssh-rsa BBBB me\n'
+        self.file(".ssh/authorized_keys", old)
+
+        class Full(io.FileIO):
+            def write(self, data):
+                super().write(data[:10])
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        with mock.patch.object(connect.os, "fdopen", lambda handle, mode: Full(handle, mode)), self.assertRaises(OSError):
+            self.allow()
+        self.assertEqual((self.keys.read_text(encoding="utf-8"), os.listdir(self.keys.parent)), (old, ["authorized_keys"]))
 
     @unittest.skipIf(WINDOWS, "the rights are in no mode there")
     def test_the_file_keeps_its_rights_but_others_may_no_longer_change_it(self):
@@ -172,7 +189,8 @@ class WindowsAccountTests(ConnectCase):
         block = "Match Group administrators\n       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys\n"
         own, shared = (self.home / ".ssh" / "authorized_keys", False), (self.server / "administrators_authorized_keys", True)
         self.groups("S-1-1-0", connect.ADMINISTRATORS)
-        self.assertEqual(connect.keys_file(), shared, "before its first start, the server has no settings, and then gets these")
+        with mock.patch.object(connect.Path, "read_text", side_effect=PermissionError):
+            self.assertEqual(connect.keys_file(), shared, "somebody closed them to all but administrators at work, and this one is not at work")
         for text, file in ((block, shared), (block.lower(), shared), (block.replace("Match", "#Match").replace("  Auth", "# Auth"), own), ("", own)):
             with self.subTest(text):
                 (self.server / "sshd_config").write_text(text)
@@ -180,6 +198,16 @@ class WindowsAccountTests(ConnectCase):
         self.groups("S-1-1-0", "S-1-5-32-545")
         (self.server / "sshd_config").write_text(block)
         self.assertEqual(connect.keys_file(), own)
+
+    def test_before_the_server_s_first_start_nothing_is_made_in_its_folder(self):
+        """The server makes the folder so that no other user can write into it. One that is there already, it leaves as it is."""
+        self.server.rmdir()
+        self.groups("S-1-1-0", connect.ADMINISTRATORS)
+        self.patch(system, "is_terminal", return_value=True)
+        self.patch(connect, "server_shell", return_value="cmd")
+        self.patch(config, "program", lambda name: [r"C:\Python\python.exe", rf"C:\muse\bin\{name}"])
+        self.assertRefused("the SSH server was never started on this computer", connect.allow, self.muse)
+        self.assertFalse(self.server.exists())
 
     def test_an_administrator_needs_a_terminal_with_their_rights(self):
         self.patch(system, "is_terminal", return_value=True)
@@ -191,20 +219,29 @@ class WindowsAccountTests(ConnectCase):
         self.assertRefused(r"choose Terminal \(Admin\), and run: C:/Python/python.exe C:/muse/bin/muse-subagent allow muse-2$", connect.allow, self.muse)
 
     def test_the_list_of_the_administrators_is_closed_to_all_others(self):
+        """The file is closed before it takes the place of the old one: the server takes no key from an open one."""
         path, calls, line = self.server / "administrators_authorized_keys", [], 'command="muse-gate muse-2" ssh-ed25519 AAAA c'
-        self.patch(connect, "ask", lambda *words: calls.append(words) or "")
+        for name in ("O_BINARY", "O_NOINHERIT"):
+            self.patch(os, name, getattr(os, name, 0), create=True)
+
+        def icacls(program, temp, *words):
+            calls.append((os.path.dirname(temp), path.exists(), *words))
+            return ""
+
+        self.patch(connect, "ask", icacls)
         connect.write_line(path, line, self.muse, of_administrators=True)
         self.assertEqual(path.read_bytes(), line.encode() + b"\n")
-        self.assertEqual([words[1:] for words in calls], [(str(path), "/inheritance:r", "/grant", "*S-1-5-32-544:F", "/grant", "*S-1-5-18:F")])
+        self.assertEqual(calls, [(os.path.realpath(self.server), False, "/inheritance:r", "/grant", "*S-1-5-32-544:F", "/grant", "*S-1-5-18:F")])
         self.patch(connect, "ask", return_value=None)
-        self.assertRefused("the rights of that file could not be set", connect.write_line, path, line, self.muse, True)
+        self.assertRefused("nothing was changed", connect.write_line, path, line + "2", self.muse, True)
+        self.assertEqual((path.read_bytes(), os.listdir(self.server)), (line.encode() + b"\n", [path.name]))
 
     def test_the_shell_that_the_server_starts(self):
         settings = types.SimpleNamespace(HKEY_LOCAL_MACHINE=0, KEY_READ=1, KEY_WOW64_64KEY=2, OpenKey=mock.MagicMock(), QueryValueEx=mock.Mock())
         cases = {r"C:\Windows\System32\cmd.exe": "cmd", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe": "powershell",
                  r"C:\Program Files\PowerShell\7\pwsh.exe": "powershell", r"C:\Program Files\Git\bin\bash.exe": "cmd",
                  r"C:\Windows\System32\bash.exe": None, r"C:\nu\nu.exe": None}
-        with mock.patch.dict(sys.modules, {"winreg": settings}), mock.patch.object(connect.os.path, "basename", lambda path: path.rsplit("\\", 1)[-1]):
+        with mock.patch.dict(sys.modules, {"winreg": settings}), mock.patch.object(connect, "os", types.SimpleNamespace(path=ntpath, environ={})):
             for shell, form in cases.items():
                 with self.subTest(shell):
                     settings.QueryValueEx.return_value = (shell, 1)
@@ -213,7 +250,7 @@ class WindowsAccountTests(ConnectCase):
                     else:
                         self.assertRefused("can't write a line for that one", connect.server_shell)
             settings.QueryValueEx.side_effect = FileNotFoundError
-            self.assertEqual(connect.server_shell(), "cmd", "none is set")
+            self.assertEqual((connect.server_shell(), connect.shell_of_windows()), ("cmd", r"C:\Windows\System32\cmd.exe"), "none is set")
 
     def test_the_name_to_sign_in_with(self):
         cases = {("Kim", "LAPTOP-1", "LAPTOP-1"): "Kim", ("Kim", "laptop-1", "LAPTOP-1"): "Kim", ("Kim", "", "LAPTOP-1"): "Kim",
@@ -231,17 +268,18 @@ class AddressTests(ConnectCase):
     def setUp(self):
         super().setUp()
         self.status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a:115c:a1e0::1", "192.0.2.1"]}, "AuthURL": "https://example.com/secret"}
-        self.settings, self.key, self.asked = {"shields-up": False, "ssh": False}, fake_key().split()[1], []
+        self.settings, self.key, self.asked = {"ShieldsUp": False, "RunSSH": False}, fake_key().split()[1], []
         self.scanned = {"127.0.0.1"}
         self.patch(connect.shutil, "which", return_value="/somewhere/tailscale")
         self.patch(connect, "ask", self.answer)
         self.patch(connect, "user_name", return_value="me")
+        self.patch(connect, "shell_noise", return_value="")
 
     def answer(self, program, *words, **more):
         self.asked.append((program, *words))
         if program == "/somewhere/tailscale":
             self.assertEqual(more["env"]["TAILSCALE_BE_CLI"], "1", "else the Mac's app opens its window")
-            found = {("status", "--json"): self.status, ("get", "--json"): self.settings}[words]
+            found = {("status", "--json"): self.status, ("debug", "prefs"): self.settings}[words]
             return found if found is None or isinstance(found, str) else json.dumps(found)
         self.assertEqual(program, "ssh-keyscan")
         return f"# a comment\n{words[-1]} ssh-ed25519 {self.key}\n" if words[-1] in self.scanned else ""
@@ -254,20 +292,30 @@ class AddressTests(ConnectCase):
         self.scanned = {"192.0.2.1"}
         self.assertIn("SHA256:", connect.address())
 
-    def test_a_tailscale_that_can_not_tell_its_settings(self):
-        for answer in (None, "unknown command: get\n", ""):
+    def test_a_tailscale_that_does_not_tell_its_settings(self):
+        """Its own SSH server could be on, and that one knows nothing of the line that keeps Muse to one program."""
+        for answer in (None, "unknown command: prefs\n", "", "[]"):
             self.settings = answer
-            self.assertIn("SHA256:", connect.address())
+            self.assertRefused("Tailscale does not tell its settings", connect.address)
+
+    def test_a_shell_that_says_something_at_each_start(self):
+        """Muse would get that in front of `wake: ...`, and its hook would not know the answer."""
+        for noise, shown in (("Welcome back, me!\n\x1b]0;me\x07", "'Welcome back, me!"), ("\n", repr("?"))):
+            with mock.patch.object(connect, "shell_noise", return_value=noise):
+                self.assertRefused(f"your shell prints something whenever a program starts in it: {re.escape(shown)}", connect.address)
+        with mock.patch.object(connect, "shell_noise", return_value=None):
+            self.assertIn("SHA256:", connect.address(), "a shell that can't be asked is no reason")
 
     def test_why_muse_could_not_connect(self):
         self.scanned = set()
         self.assertRefused("no SSH server answers on this computer", connect.address)
-        self.settings = {"ssh": True}
+        self.settings = {"RunSSH": True}
         self.assertRefused("Tailscale SSH is on, .*`tailscale set --ssh=false`", connect.address)
-        self.settings = {"shields-up": True, "ssh": True}
+        self.settings = {"ShieldsUp": True, "RunSSH": True}
         self.assertRefused("Tailscale blocks incoming connections", connect.address)
-        self.status["Self"]["TailscaleIPs"] = ["fd7a:115c:a1e0::1"]
-        self.assertRefused("no IPv4 address", connect.address)
+        for here in ({"TailscaleIPs": ["fd7a:115c:a1e0::1"]}, {"TailscaleIPs": None}, None):
+            self.status["Self"] = here
+            self.assertRefused("no IPv4 address", connect.address)
         for status in ({**self.status, "BackendState": "NeedsLogin"}, {}, None, "nonsense"):
             self.status = status
             with self.assertRaisesRegex(paths.Refused, "Tailscale is not connected") as caught:
@@ -280,8 +328,8 @@ class AddressTests(ConnectCase):
         app = self.file("Tailscale.app/Tailscale")
         with mock.patch.object(connect.shutil, "which", return_value=None), mock.patch.object(connect, "TAILSCALE_AT", ("/none", str(app))), \
                 mock.patch.object(connect, "ask", return_value=None) as ask:
-            self.assertIsNone(connect.tailscale("get"))
-        self.assertEqual(ask.call_args.args, (str(app), "get", "--json"))
+            self.assertIsNone(connect.tailscale("debug", "prefs"))
+        self.assertEqual(ask.call_args.args, (str(app), "debug", "prefs"))
 
     def test_the_two_messages_that_are_the_same_for_everybody(self):
         for which in ("setup", "hook"):
@@ -301,6 +349,18 @@ class ProgramsTests(ConnectCase):
         self.assertIsNone(connect.ask(str(self.home / "none")))
         with mock.patch.object(connect.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 30)):
             self.assertIsNone(connect.ask("x"))
+
+    @unittest.skipIf(WINDOWS, "tests/over_ssh.py asks the shells of Windows")
+    def test_what_the_user_s_shell_prints_by_itself(self):
+        """The SSH server starts the gate with this shell, and each one has a file that it reads then too."""
+        import pwd
+        for shell, start_up in (("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshenv"), ("/bin/sh", ".none")):
+            if not os.path.exists(shell):
+                continue
+            with self.subTest(shell), mock.patch.object(pwd, "getpwuid", lambda uid: types.SimpleNamespace(pw_shell=shell)):
+                self.assertEqual(connect.shell_noise(), "")
+                self.file(start_up, 'case $- in *i*) ;; *) echo "Welcome back";; esac\ncat\n')
+                self.assertEqual(connect.shell_noise(), "" if start_up == ".none" else "Welcome back\n")
 
     @contextlib.contextmanager
     def on(self, platform, works=("pbcopy", "clip.exe", "wl-copy", "xclip", "xsel"), **env):

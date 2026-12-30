@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from support import SKILL, WINDOWS, AccountTestCase, config, gate, links, paths, prompt, runs, system
+from support import SKILL, WINDOWS, AccountTestCase, config, follow, gate, links, paths, prompt, runs, system, tasks
 
 on_windows = unittest.skipUnless(WINDOWS, "only Windows does this")
 as_on_windows = mock.patch.object(system, "WINDOWS", True)
@@ -198,6 +198,36 @@ class ElsewhereTests(AccountTestCase):
             self.assertTrue(system.is_elsewhere(r"\\other\home\x.txt", r"\\nas\home\site"))
 
     @on_windows
+    def test_a_link_in_the_project_that_leads_to_another_computer(self):
+        """A copied project can hold one."""
+        site, away = self.file("site/art/logo.png").parent.parent, r"\\server.invalid\share"
+        os.symlink(away, site / "docs", target_is_directory=True)
+        os.symlink("docs", site / "again", target_is_directory=True)
+        os.symlink(away + r"\a.md", site / "a.md")
+        os.symlink(site / "art", site / "pictures", target_is_directory=True)
+        junction(site / "art", site / "door")
+        os.symlink("round", site / "round")
+
+        own = {way(one) for one in (site, self.home) for way in (str, os.path.realpath)}
+
+        def realpath(path, resolve=os.path.realpath):
+            self.assertIn(str(path), own, "to resolve another path is a look at what is behind it")
+            return resolve(path)
+
+        for name in (r"docs\a.md", r"docs\deep\a.md", "docs", r"again\a.md", "a.md", r"pictures\..\docs\a.md", "round"):
+            with self.subTest(name), mock.patch.object(os.path, "exists", self.fail), mock.patch.object(os.path, "lexists", self.fail), \
+                    mock.patch.object(os.path, "realpath", realpath):
+                path = str(site / name)
+                self.assertTrue(system.is_elsewhere(path, str(site)))
+                self.assertIsNone(links.path_of(path, str(site)))
+                self.assertEqual(links.named_files(f"Read `{path}`."), [])
+                with self.assertRaisesRegex(paths.Refused, "is on another computer"):
+                    prompt.allowed(path, str(site))
+        for name in (r"pictures\logo.png", r"door\logo.png", r"art\logo.png"):
+            self.assertEqual(prompt.allowed(str(site / name), str(site)), str(site / "art" / "logo.png"))
+        self.assertFalse(system.is_elsewhere(str(site / "none" / "a.md"), str(site)))
+
+    @on_windows
     def test_nothing_looks_at_one(self):
         (self.home / "site").mkdir()
 
@@ -272,6 +302,98 @@ class GoneTests(unittest.TestCase):
         env = {name: value for name, value in os.environ.items() if name not in ("PYTHONUTF8", "PYTHONIOENCODING")}
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, env={**env, "PYTHONUTF8": "0", "LC_ALL": "C.UTF-8"})
         self.assertEqual(done.stdout, "好 é\n".encode(), done.stderr)
+
+
+class DownloadTests(AccountTestCase):
+    """What Windows' file manager would do with a file from Muse."""
+
+    def test_a_file_that_windows_acts_on_by_itself_can_not_come(self):
+        self.set_up("muse-2")
+        self.put_task("muse-2", where="claimed")
+        names = ("report.pdf.lnk", "SITE.URL", "x.scf", "music.library-ms", "x.searchConnector-ms", "desktop.ini", "Desktop.INI", "dark.theme",
+                 "dark.themepack", "x.website", "x.appref-ms")
+        with as_on_windows:
+            for name in names:
+                run = self.gate_put(f"task-one out/pictures/{name}", b"x")
+                self.assertEqual((run.code, "Windows acts on a file of this kind" in run.err), (2, True), (name, run.err))
+            for name in ("theme.css", "lnk", "url.txt", "desktop.ini.txt", "x.url.md", "film.mp4"):
+                self.assertFalse(system.acts_alone(name), name)
+        self.assertFalse(WINDOWS and self.tree(self.account().root / "claimed" / "task-one" / "out"))
+        self.assertFalse(not WINDOWS and any(map(system.acts_alone, names)), "elsewhere, they are files like any other")
+
+    @on_windows
+    def test_every_other_file_has_the_mark_of_a_download(self):
+        self.set_up("muse-2")
+        folder = self.put_task("muse-2", where="claimed")
+        for data in (b"first", b"second"):
+            self.assertEqual(self.gate_put("task-one out/run.cmd", data).code, 0)
+            path = folder / "out" / "run.cmd"
+            self.assertEqual(path.read_bytes(), data)
+            with open(f"{path}:Zone.Identifier", encoding="ascii") as stream:
+                self.assertEqual(stream.read(), "[ZoneTransfer]\nZoneId=3\n")
+
+    def test_a_disk_that_can_not_keep_the_mark(self):
+        with as_on_windows, mock.patch("builtins.open", side_effect=OSError(errno.EINVAL, "Invalid argument")):
+            system.mark_as_download(self.home / "x")
+
+
+class HeldTests(AccountTestCase):
+    """The user looks at a file of a task, or a virus scanner does, when Muse ends the task. Windows does not move it then."""
+
+    def setUp(self):
+        super().setUp()
+        self.muse = self.set_up("muse-2")
+        self.ready()
+        self.folder = self.put_task("muse-2", where="claimed")
+        self.assertEqual(self.gate_put("task-one out/film.mp4", b"x").code, 0)
+
+    @on_windows
+    def test_it_ends_and_is_moved_when_the_file_is_closed(self):
+        with open(self.folder / "out" / "film.mp4", "rb"), mock.patch.object(system, "PATIENCE", 0.1):
+            self.assertEqual(self.gate_finish("task-one done", b"Here it is.").text, "finished=task-one status=done\n")
+            self.assertTrue(tasks.task_state(self.muse, "task-one")["held"])
+        self.assertEqual(tasks.task_state(self.muse, "task-one")["state"], "done")
+        self.assertEqual(tasks.Result(self.muse, "task-one").text, "Here it is.")
+
+    def test_as_long_as_it_can_not_be_moved_it_has_ended_all_the_same(self):
+        self.put_task("muse-2", "task-two")
+        with mock.patch.object(runs, "put_away", lambda *args, **more: None):
+            self.assertEqual(self.gate_finish("task-one done", b"Here it is.").code, 0)
+            self.assertEqual(self.gate_finish("task-one done", b"Here it is.").text, "finished=task-one status=done already=yes\n")
+            for words in ("touch task-one", "claim task-one 1", "get task-one in/x"):
+                self.assertIn("it has ended", self.gate(words).err, words)
+            self.assertIn("it has ended", self.gate_put("task-one out/more.txt", b"x").err)
+            tasks.cancel(self.muse, "task-one")
+            state = tasks.task_state(self.muse, "task-one")
+            self.assertEqual((state["state"], state["held"], len(state["files"])), ("claimed", True, 1))
+            self.assertIn("another program has a file of the task open", follow.title_of(state))
+            self.assertIn("claim task-two 1", self.gate("watch").text, "the next task does not wait for it")
+            tasks.cancel(self.muse, "task-two", why="the user changed their mind")
+        self.assertEqual(self.tasks_in("claimed"), ["task-one", "task-two"])
+        self.assertEqual(tasks.task_state(self.muse, "task-one")["state"], "done")
+        self.assertEqual(tasks.Result(self.muse, "task-one").text, "Here it is.")
+
+    def test_a_waiting_task_that_was_cancelled_does_not_go_to_muse(self):
+        self.gate_finish("task-one done")
+        self.put_task("muse-2", "task-two")
+        with mock.patch.object(runs, "put_away", lambda *args, **more: None), mock.patch.object(gate, "WATCH_SECONDS", 0):
+            tasks.cancel(self.muse, "task-two")
+            self.assertEqual(self.gate("watch").text, "silent: no task is waiting\n")
+        runs.settle(self.muse.root, time.time())
+        self.assertEqual(self.tasks_in("done"), ["task-one", "task-two"])
+
+    @on_windows
+    def test_a_new_task_waits_for_a_scanner_that_reads_its_files(self):
+        project, copy = self.file("site/film.mp4").parent, tasks.copy_file
+
+        def scanned(source, destination):
+            copy(source, destination)
+            stream = open(destination, "rb")
+            threading.Timer(0.5, stream.close).start()
+
+        with mock.patch.object(tasks, "copy_file", scanned), mock.patch.object(system, "PATIENCE", 0.1):
+            task_id = tasks.submit(self.muse, "Look at it.", [("film.mp4", str(project / "film.mp4"), 4)])
+        self.assertEqual(self.tasks_in("inbox"), [task_id])
 
 
 class OpenWhileItEndsTests(AccountTestCase):

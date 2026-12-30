@@ -68,7 +68,8 @@ TOOLS = [
                                                    "One job for each task. A link to a file here, as in [logo.png](logo.png), sends that file."},
          "files": {"type": "array", "items": {"type": "string"},
                    "description": "Paths of the files or folders that Muse needs, absolute or from the project's folder. They must be in "
-                                  "the project's folder or a temporary one, and not hidden. They go to Meta's servers."},
+                                  "the project's folder or a temporary one, and not hidden. They go to Meta's servers. Leave out those "
+                                  "that Muse is to make: they come back by themselves."},
          "follows": {"type": "string", "description": "The id of an earlier task to go on from. Muse gets that one too, with its report "
                                                       "and its files, so that `task` need only say what is new."},
          "wait": {"type": "boolean", "description": "false: return the task's id at once, so that you can go on with other work, and call "
@@ -353,6 +354,7 @@ def checked(name, given):
     known = schema["properties"]
     if not isinstance(given, dict):
         raise Refused(f"{name} takes its arguments as an object")
+    given = {key: value for key, value in given.items() if value not in (None, "")}          # some models write that for one they leave out
     for key, value in given.items():
         if key not in known:
             raise Refused(f"{name} has no argument {clean(key)!r}: it takes {', '.join(known) or 'none'}")

@@ -10,6 +10,7 @@ Tailscale's program, and Muse's way into the tailnet, which is a small proxy her
 don't run on Windows: there, plain SSH calls do what they do.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -204,12 +205,30 @@ def tailscale_that_says(address):
     """A stand-in for Tailscale's program, in front of all else in the PATH."""
     folder = HERE / "stand-ins"
     folder.mkdir()
-    for name, data in (("status", {"BackendState": "Running", "Self": {"TailscaleIPs": [address]}}), ("get", {})):
+    for name, data in (("status", {"BackendState": "Running", "Self": {"TailscaleIPs": [address]}}), ("debug", {"RunSSH": False})):
         (folder / name).write_text(json.dumps(data), encoding="utf-8")
     program = folder / ("tailscale.cmd" if WINDOWS else "tailscale")
     program.write_text('@type "%~dp0%1"\n' if WINDOWS else '#!/bin/sh\ncat "$(dirname "$0")/$1"\n', encoding="utf-8")
     program.chmod(0o755)
     os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+
+
+@contextlib.contextmanager
+def a_shell_that_greets():
+    """What some people have: their shell prints something whenever it starts."""
+    if WINDOWS:
+        key = [r"HKCU\Software\Microsoft\Command Processor", "/v", "AutoRun", "/f"]
+        # The stand-in for Tailscale is a batch file. The real one is not, and greets nobody.
+        subprocess.run(["reg", "add", *key, "/d", "if not defined TAILSCALE_BE_CLI echo Welcome back"], check=True, stdout=subprocess.DEVNULL)
+        yield
+        subprocess.run(["reg", "delete", *key], check=True, stdout=subprocess.DEVNULL)
+        return
+    import pwd
+    start_up = Path.home() / (".zshenv" if pwd.getpwuid(os.getuid()).pw_shell.endswith("zsh") else ".bashrc")
+    old = start_up.read_bytes() if start_up.exists() else b""
+    start_up.write_bytes(b"echo Welcome back\n" + old)
+    yield
+    start_up.write_bytes(old)
 
 
 def clipboard():
@@ -271,6 +290,9 @@ def connect_them(muse):
         allow()
     listed = connect.keys_file()[0].read_text(encoding="utf-8")
     check("the list of keys has the last line alone", (listed.count(key.split()[1]), LOOPBACK in listed), (1, True))
+    with a_shell_that_greets():
+        check("a shell that greets comes before each answer", muse.gate("touch", "task-none").stdout.split(), [b"Welcome", b"back"])
+        check("`message` finds it", "your shell prints something" in muse_subagent("message", ACCOUNT.name, "address").stderr)
     check("the hook hears that no task waits", muse.hook(), ("silent", "no task is waiting"))
     view, = json.loads(muse_subagent("status", "--json").stdout)
     check("`status` says that Muse can take a task", (view["problem"], view["used_percent"]), (None, 25))

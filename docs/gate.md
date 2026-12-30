@@ -33,7 +33,7 @@ One call is one verb. The gate reads it from `$SSH_ORIGINAL_COMMAND`. Anything e
 | One file from Muse | 1 GiB |
 | The files from Muse, for one task | 2 GiB together, 1000 files |
 | A path in `in/` or `out/` | 255 bytes, 8 levels, no `..`, no symlink. Two names must differ in more than capital letters: on most Macs and on Windows they are one file |
-| The same on Windows | Also only names that a file can have there: no `:`, `?` or `*`, say, no dot or space at the end, and not `nul` or `con`. The whole path has 259 characters at most |
+| The same on Windows | Also only names that a file can have there: no `:`, `?` or `*`, say, no dot or space at the end, and not `nul` or `con`. The whole path has 259 characters at most. And from Muse no file that Windows [acts on by itself](security.md#what-comes-back), such as `.lnk`, `.url` or `desktop.ini` |
 | The name of a file from Muse | Also no quote, `$`, backtick or backslash. It may go into a later task, where Muse writes the name in a command |
 | A run of Muse's agent | Muse ends it after 10 minutes. It counts as over 660 seconds after its claim |
 | Runs for one task | 6 |

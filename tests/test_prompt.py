@@ -204,6 +204,13 @@ class FilesTests(PromptCase):
                 with self.subTest(message=message):
                     self.assertRefused(reason, message)
 
+    def test_a_ticket_that_signs_the_user_in_never_goes(self):
+        """On Linux, Kerberos keeps it in the folder for temporary files, and nothing hides it there."""
+        for name in ("krb5cc_1000", "krb5cc_1000_Ab12Cd"):
+            self.assertRefused("signs its owner in, as a password does", f"[a]({self.file('tmp/' + name)})")
+        os.symlink(self.home / "tmp" / "krb5cc_1000", self.home / "tmp" / "note")
+        self.assertRefused("signs its owner in", f"[a]({self.home}/tmp/note)")
+
     def test_the_home_folder_and_those_above_it_are_no_project(self):
         path, note = self.file("letters/private.txt"), self.file("tmp/run-1/note.txt")
         folders = ["/", self.home.parent, self.home]

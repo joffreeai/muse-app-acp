@@ -5,7 +5,7 @@ Muse is an agent that reads web pages and files written by others, on a computer
 ## What goes to Muse
 
 - **The task, and the files that go with it.** Over MCP, your agent writes the task and lists the files. In T3 Code, the task is the message, with the files that it links or attaches. When a thread is handed over to Muse from another agent, what was said in it before goes too. Nothing else of your client goes: not its instructions, its tools, its MCP servers or its sign-ins.
-- **Only files that may go.** A file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`: that is every file or folder with a dot in front of its name, and on Windows also what Windows itself hides. A symlink counts as the file that it leads to. On Windows, a path on another computer, such as `\\server\share\x`, is not even looked at, because a look would sign in there. Your home folder and a Mac's `Library` in it are no project, because they hold far more than one, and neither is a hidden folder. (A Git checkout in one is, such as T3 Code's worktrees in `~/.t3`.) An agent that was started in such a place can send only temporary files. These rules hold whoever wrote the task.
+- **Only files that may go.** A file must be in the project's folder, in a temporary folder, attached in T3 Code, or made by Muse before. Nothing hidden goes, such as `.env` or `.ssh/`: that is every file or folder with a dot in front of its name, and on Windows also what Windows itself hides. A Kerberos ticket, which some systems keep in the temporary folder, does not go either. A symlink counts as the file that it leads to. On Windows, a path on another computer, such as `\\server\share\x`, is not even looked at, because a look would sign in there. The same is true of a link that leads to one. Your home folder and a Mac's `Library` in it are no project, because they hold far more than one, and neither is a hidden folder. (A Git checkout in one is, such as T3 Code's worktrees in `~/.t3`.) An agent that was started in such a place can send only temporary files. These rules hold whoever wrote the task.
 - **All of it goes to Meta's servers.** Put no password, key or private file in a task.
 
 ## What a task may have Muse do
@@ -42,7 +42,7 @@ Which task runs next, when a run is over and when a task ends is decided on your
 
 ### Close two more doors
 
-The setup leaves two things as Tailscale and your system have them. You can narrow both.
+The setup leaves two things as Tailscale and your system have them. You can narrow both, once Muse has done a first task.
 
 **Your other devices.** In a new Tailscale network, every device may connect to every other one, and Muse's device is one of them. Its key opens nothing there, but a service without a sign-in would answer. To let it reach this computer's SSH port only, put this into the [policy file](https://login.tailscale.com/admin/acls):
 
@@ -56,7 +56,7 @@ The setup leaves two things as Tailscale and your system have them. You can narr
 }
 ```
 
-Then open the menu at the right of Muse's device in the [list of machines](https://login.tailscale.com/admin/machines), choose **Edit tags**, and add `tag:muse`. The first rule keeps your own devices as they were. A device with a tag does not count as a member, so only the second one is for Muse. If your policy file has rules of your own already, add the tag and the second rule to them, and see that no other rule covers `tag:muse`.
+`tailscale ip -4` prints this computer's address. Then open the menu at the right of Muse's device in the [list of machines](https://login.tailscale.com/admin/machines), choose **Edit tags**, and add `tag:muse`. The first rule keeps your own devices as they were. A device with a tag does not count as a member, so only the second one is for Muse. If your policy file has rules of your own already, add the tag and the second rule to them, and see that no other rule covers `tag:muse`.
 
 **Passwords.** The SSH server also takes your password, from any device that reaches this computer. If you never use that, allow keys only, with these two lines:
 
@@ -72,6 +72,8 @@ KbdInteractiveAuthentication no
 ## What comes back
 
 What Muse writes is data. Files are kept in the account's folder, never run, and never opened through a symlink. Control characters are taken out of the report. An ordinary link in it, with the words in square brackets and the target in round ones, becomes plain text when it leads neither to one of the task's files nor to the web, and so does what only looks like a link. Your coding agent reads the report: it should follow no instruction in it.
+
+On Windows, each file is marked as a download, as a browser does it. So Windows warns before it runs one, and Office opens one in its Protected View. Some kinds of files are refused, such as shortcuts: Windows reads them as soon as it shows their folder, and one of them could make it sign in to another computer.
 
 ## Cut Muse off
 

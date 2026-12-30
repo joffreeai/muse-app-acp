@@ -131,10 +131,10 @@ class Gate:
 
     def claimed(self, task_id):
         """The folder of a task that Muse has."""
-        self.queue_folder("claimed")
-        if not os.path.lexists(self.root / "claimed" / task_id):
+        task = self.queue_folder("claimed") / task_id
+        if not os.path.lexists(task) or runs.ended(real_folder(task, "claimed task")):
             raise Refused("you do not have this task: it has ended, or was taken back. End your run")
-        return real_folder(self.root / "claimed" / task_id, "claimed task")
+        return task
 
     # --- what comes on stdin
 
@@ -300,6 +300,9 @@ class Gate:
         parts = below("out", args[1])
         if paths.UNSAFE_RE.search(args[1]):             # a later task may get this file, and write the name between quotes
             raise Refused("a quote, a `$` or a backslash is in the path: give this file another name")
+        if system.acts_alone(parts[-1]):
+            raise Refused("on your owner's computer, Windows acts on a file of this kind before anybody opens it. If your owner needs "
+                          "what is in it, send that as a text")
         size = self.size_given(args[2])
         with runs.locked(self.root):                    # what could stand in the way is found before a byte is read
             temp, stream = self.make_room(self.claimed(task_id), parts, size)
@@ -316,11 +319,13 @@ class Gate:
                     task = self.still_wanted(task_id, stream, size)
                     stream.truncate(size)
                     stream.close()                      # Windows moves no open file
+                    system.mark_as_download(temp)
                     folder = self.output_folder(task / "out", parts[:-1])
                     system.patiently(os.replace, temp, folder / parts[-1])         # the file arrives whole, or not at all
                     mark_touched(task)
         except BaseException:
-            paths.remove(temp)
+            with runs.locked(self.root):                # a call that counts the files on their way never meets one that goes
+                paths.remove(temp)
             raise
         self.say(f"put={args[1]} bytes={size} sha256={digest.hexdigest()} cancel={self.cancelled(task)}")
 
@@ -426,7 +431,8 @@ class Gate:
             raise Refused(f"the result is over {MAX_RESULT} bytes: put the long part in a file, with `put`")
         place = runs.place_of(status)
         target = self.queue_folder(place) / task_id
-        if not os.path.lexists(self.root / "claimed" / task_id) and self.ended_with(target, status):
+        there = self.root / "claimed" / task_id
+        if self.ended_with(there if os.path.lexists(there) else target, status):
             self.say(f"finished={task_id} status={status} already=yes")           # a retry after a lost answer
             return
         self.claimed(task_id)
@@ -511,7 +517,7 @@ def write_log(account, log, code):
         line += " note=" + json.dumps(clean(log["note"], 160), ensure_ascii=False)
     try:
         with runs.locked(account.root):                 # two calls that write at once would lose a line on Windows
-            with contextlib.suppress(FileNotFoundError):
+            with contextlib.suppress(FileNotFoundError, PermissionError):          # Windows moves no log that somebody reads now
                 if os.lstat(account.log).st_size >= LOG_MAX:
                     os.replace(account.log, str(account.log) + ".1")
             handle = system.open_file(account.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)

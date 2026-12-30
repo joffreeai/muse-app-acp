@@ -27,6 +27,7 @@ WEEKLY_LIMIT = 95                  # an account that has used 95% of its weekly 
 FUTURE_SLACK = 300                 # a time this far ahead of ours is a clock that is wrong, not a fresh one
 DEADLINE = timedelta(hours=24)     # a task that has not ended a day after it was handed over is given up
 LEFT_OVER = 86400                  # a half-built task this old was left behind when the program was killed
+SCAN_MAX = 60                      # seconds that a virus scanner may take for the files of a new task: Windows moves none that it reads
 
 
 def fmt_age(seconds):
@@ -149,16 +150,19 @@ def ended_status(place, path):
 
 def task_state(account, task_id, now=None):
     """How a task stands: its `state` ("gone", "waiting", "claimed", or the status it ended with), how many tasks are
-    `ahead` of it, its `run`, whether that run is `working` on it still, and the `files` that came so far."""
+    `ahead` of it, its `run`, whether that run is `working` on it still, and the `files` that came so far. One is `held` when it
+    has ended, and another program keeps it where it is (`runs.put_away`)."""
     now = (now or config.now_utc()).timestamp()
     with runs.locked(account.root):
         runs.settle(account.root, now)                 # a task may have run out of time
         place, path = find(account, task_id)
-        info = {"state": "gone", "ahead": 0, "run": 0, "working": False, "files": []}
+        info = {"state": "gone", "ahead": 0, "run": 0, "working": False, "files": [], "held": False}
         if place is None:
             return info
         if place in ("done", "failed"):
             return dict(info, state=ended_status(place, path))
+        if runs.ended(path):
+            return dict(info, state="claimed", files=files_in(path / "out"), held=True)
         if place == "inbox":
             waiting = runs.waiting(account.root)
             before = waiting.index(task_id) if task_id in waiting else 0
@@ -267,9 +271,8 @@ def submit(account, text, files=(), earlier=(), refused=None, by_owner=False, ta
             except FileNotFoundError:
                 continue                               # its task moved on a moment ago
         if refused:
-            runs.close(account.root, building, "cancelled", f"Muse did not get this task: {refused}.\n".encode("utf-8", "replace"))
-        else:
-            system.patiently(os.rename, building, account.root / "inbox" / task_id)
+            runs.write_end(building, "cancelled", f"Muse did not get this task: {refused}.\n".encode("utf-8", "replace"))
+        system.patiently(os.rename, building, account.root / ("done" if refused else "inbox") / task_id, seconds=SCAN_MAX)
     except BaseException:
         shutil.rmtree(building, ignore_errors=True)
         raise
@@ -290,6 +293,8 @@ def cancel(account, task_id, status="cancelled", why="it was cancelled"):
     """End a task: at once when no run works on it, else at Muse's next call. One that has ended stays as it is."""
     with runs.locked(account.root):
         place, path = find(account, task_id)
+        if place is None or runs.ended(path):
+            return
         if place == "claimed" and runs.Runs(path).working(time.time()):
             atomic_write(path / "cancel", f"cancel requested {config.iso()}\n".encode())
         elif place in ("inbox", "claimed"):

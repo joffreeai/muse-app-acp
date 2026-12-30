@@ -148,8 +148,10 @@ def allowed(path, folder):
     if system.is_elsewhere(path, folder):                  # first of all: only to look would sign in there
         raise Refused(f"{path} is on another computer. If Muse needs it, copy it into the project's folder, and link the copy")
     if not os.path.exists(path):
-        raise Refused(f"there is no file {path}")
+        raise Refused(f"there is no file {path}. If Muse is to make it, do not list or link it: it comes back by itself")
     real, home = os.path.realpath(path), Path(os.path.realpath(Path.home()))
+    if os.path.basename(real).startswith("krb5cc"):        # Linux keeps it in /tmp, in plain sight
+        raise Refused(f"{path} signs its owner in, as a password does (it is a ticket of Kerberos), so it can't go to Muse")
     ours = os.path.realpath(config.accounts_folder()) + os.sep
     if ATTACHMENTS_RE.fullmatch(slashed(real)) or (real.startswith(ours) and RESULTS_RE.fullmatch(slashed(real[len(ours):]))):
         return real

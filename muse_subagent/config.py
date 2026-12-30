@@ -92,17 +92,25 @@ def is_new_enough(python):
 
 
 def quoted(*words):
-    """Words for a line that a shell reads: on Windows PowerShell, and Git's Bash too unless a word has a quote in it."""
-    if not system.WINDOWS:
-        return shlex.join(words)
-    words = [word.replace("\\", "/") for word in words]
-    return " ".join(word if re.fullmatch(r"[\w.:/~+-]+", word) else "'" + word.replace("'", "''") + "'" for word in words)
+    """Words for a line that a shell reads: on Windows PowerShell and Git's Bash alike."""
+    return " ".join(map(for_windows, words)) if system.WINDOWS else shlex.join(words)
+
+
+def for_windows(word):
+    word = word.replace("\\", "/")
+    if re.fullmatch(r"[\w.:/~+-]+", word):
+        return word
+    if not re.search("['\u2018-\u201b]", word):            # PowerShell takes the curly ones for straight ones
+        return f"'{word}'"
+    if not re.search('["$`!\u201c-\u201e]', word):
+        return f'"{word}"'
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", word) + "'"                # for PowerShell only: Bash reads this in another way
 
 
 def command(*words):
     """Words as a line that starts a program."""
     line = quoted(*words)
-    return f"& {line}" if system.WINDOWS and line.startswith("'") else line          # else PowerShell takes it for a text
+    return f"& {line}" if system.WINDOWS and line[:1] in ("'", '"') else line          # else PowerShell takes it for a text
 
 
 # --- the accounts

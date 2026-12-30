@@ -102,7 +102,7 @@ When the text can't be read, the account counts as able to take a task.
   STOP               make this file to stop the account
 ```
 
-A task moves from folder to folder by a rename, so nobody ever sees half a task. `muse-subagent` and `muse-gate` hold a lock (`.lock`) for the moment in which one of them looks at a task and changes it.
+A task moves from folder to folder by a rename, so nobody ever sees half a task. (On Windows, no folder can be renamed while a program has a file in it open. A task that has ended then waits in `claimed/` until the file is closed.) `muse-subagent` and `muse-gate` hold a lock (`.lock`) for the moment in which one of them looks at a task and changes it.
 
 ## The code
 

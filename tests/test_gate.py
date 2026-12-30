@@ -756,6 +756,19 @@ class SideBySideTests(GateCase):
         self.assertEqual((folder / "out" / "a").read_bytes(), b"y" * 12)
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_file_that_breaks_off_goes_only_when_nobody_counts(self):
+        """A call that counts the files on their way holds the lock, and would else look for one that is gone by then."""
+        self.claimed("task-one")
+        short = Slow(b"x" * 3)
+        result = self.in_background(lambda: self.gate("put task-one out/a 12", short))
+        self.assertTrue(short.started.wait(10))
+        with runs.locked(self.root):
+            short.go.set()
+            time.sleep(0.2)
+            self.assertEqual(len(list(runs.on_their_way(self.root, "task-one").iterdir())), 1)
+        self.assertEqual(result().code, 1)
+        self.assertEqual(self.leftovers(), [])
+
     def test_the_last_call_for_a_file_wins_even_at_the_last_moment(self):
         folder = self.claimed("task-one")
         slow = Slow(b"x" * 12)
@@ -1086,6 +1099,14 @@ class LogTests(GateCase):
         self.watch()
         self.assertEqual(len(self.gate_log()), 1)
         self.assertTrue((self.root / "gate.log.1").is_file())
+
+    def test_a_full_log_that_somebody_reads_goes_on(self):
+        """Windows moves no file that a program has open. The next call tries again."""
+        log = self.root / "gate.log"
+        log.write_bytes(b"old line\n" * (gate.LOG_MAX // 9 + 10))
+        with open(log, "rb"), mock.patch.object(gate.os, "replace", side_effect=PermissionError):
+            gate.write_log(self.account(), {**gate.EMPTY_LOG, "verb": "touch"}, 0)
+        self.assertEqual([line.split(" ", 1)[1].split()[0] for line in self.gate_log()[-2:]], ["line", "verb=touch"])
 
     def test_a_log_that_cannot_be_written_changes_nothing_for_the_call(self):
         (self.root / "gate.log").mkdir()

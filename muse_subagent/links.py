@@ -192,7 +192,8 @@ def named_files(text):
         name = match.group(match.lastindex)
         name = name.rstrip(".,:;!?") if match.lastindex == 4 else name
         for form in (name, LINE_RE.sub("", name)):
-            if form not in files and os.path.isfile(os.path.expanduser(form)):
+            path = os.path.expanduser(form)
+            if form not in files and not system.is_elsewhere(path, Path.home()) and os.path.isfile(path):
                 files.append(form)
                 break
     return files

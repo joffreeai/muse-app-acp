@@ -87,7 +87,7 @@ More in [Security](docs/security.md).
 | **With the real Muse** | Claude Code 2.1.341, T3 Code 0.1.17 | Not yet | Not yet |
 | **With a stand-in for Muse** | The setup and whole tasks, on every change | The same, and Codex 0.180.0 | The same, and Codex 0.180.0 |
 
-The tests with the real Muse were in December 2026, with one account on the free plan. Not tested at all: Codex on a Mac, T3 Code on Windows and Linux, several accounts at once, and other clients. They may work: tell us in a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md). [All the details](CONTRIBUTING.md#what-is-tested).
+The tests with the real Muse were in December 2026, with one account on the free plan. With Codex on a Mac, only the connection is tested. Not tested at all: T3 Code on Windows and Linux, several accounts at once, and other clients. They may work: tell us in a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md). [All the details](CONTRIBUTING.md#what-is-tested).
 
 ## For coding agents
 

@@ -18,9 +18,10 @@ Pull requests and setup reports are welcome.
 - **Over the real Tailscale** (1.102.4), once: on Windows 11, Windows Server 2025, and Ubuntu 24.04 and 26.04.
 - **Codex** 0.180.0 on Windows and Linux, once, with OpenAI's open model `gpt-oss:20b`: also a task of seven minutes in one call.
 - **Claude Code** 2.1.358 on Windows: only its connection to this program.
+- **Codex** 0.167 on a Mac: only its connection and its calls of the tools, without a model.
 - **The official MCP client library** 2.6.0, with protocol versions 2025-11-25 and 2026-07-28.
 
-**Not tested:** the real Muse with a Windows or Linux computer, T3 Code on these, Codex on a Mac, Linux in WSL, several Muse accounts at once, and other clients.
+**Not tested:** the real Muse with a Windows or Linux computer, T3 Code on these, Codex on a Mac with a model at work, Linux in WSL, several Muse accounts at once, and other clients.
 
 ## Before you open a pull request
 

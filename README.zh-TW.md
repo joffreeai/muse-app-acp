@@ -87,7 +87,7 @@
 | **用 Muse 實測** | Claude Code 2.1.341、T3 Code 0.1.17 | 尚未實測 | 尚未實測 |
 | **用模擬程式代替 Muse** | 每次修改程式，都會測試設定流程和完整的任務 | 同左，另外測過 Codex 0.180.0 | 同左，另外測過 Codex 0.180.0 |
 
-實測是在 2026 年底用一個免費方案的帳號做的。完全沒測試過的有：Mac 上的 Codex、Windows 和 Linux 上的 T3 Code、同時使用多個帳號，以及其他工具。它們也許可以用，歡迎[回報你的結果](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md)。[完整的測試內容](CONTRIBUTING.md#what-is-tested)（英文）。
+實測是在 2026 年底用一個免費方案的帳號做的。Mac 上的 Codex 只測試過連線。完全沒測試過的有：Windows 和 Linux 上的 T3 Code、同時使用多個帳號，以及其他工具。它們也許可以用，歡迎[回報你的結果](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md)。[完整的測試內容](CONTRIBUTING.md#what-is-tested)（英文）。
 
 ## 給 coding agent
 

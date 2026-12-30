@@ -6,6 +6,7 @@ The client starts `muse-subagent mcp` as a program of its own. Muse's part is do
 """
 import json
 import os
+import re
 import time
 import unittest
 from unittest import mock
@@ -145,6 +146,10 @@ class ProtocolTests(McpCase):
         self.assertLessEqual(len(first), 512)
         self.assertIn("goes to Meta's servers", first)
         self.assertLess(len(mcp.INSTRUCTIONS), 4096)
+
+    def test_the_instructions_lead_to_the_guide_of_this_copy(self):
+        named = re.search(r"It is in (.+?SKILL\.md)\. ", mcp.INSTRUCTIONS).group(1)
+        self.assertTrue(os.path.isabs(named) and os.path.samefile(named, os.path.join(SKILL, "SKILL.md")), named)
 
     def test_the_program_ends_with_its_client(self):
         client = self.with_handshake()

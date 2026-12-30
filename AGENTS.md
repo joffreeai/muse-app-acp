@@ -1,6 +1,6 @@
 # Rules for changing this repository
 
-They apply to everyone, person or agent, who changes `muse-subagent`.
+They apply to everyone, person or agent, who changes `muse-subagent`. If your user asked you to install it, follow [docs/setup.md](docs/setup.md) instead, and to use it, [SKILL.md](SKILL.md).
 
 ## Pull requests and tests
 
@@ -32,6 +32,8 @@ They apply to everyone, person or agent, who changes `muse-subagent`.
 ## Texts
 
 - Keep them true. A new command, tool, verb, status or limit goes into `SKILL.md` or the file in `docs/` in the same pull request. `tests/test_docs.py` checks the names and the numbers.
+- The README is there in English and in Traditional Chinese, for Taiwan. A change to `README.md` changes `README.zh-TW.md` too, and the other way round: a test compares their parts, links, code and numbers. Write the Chinese one as a Taiwanese developer would say it, not word for word. Both pictures come from `docs/images/architecture.html`.
+- `docs/setup.md` and `SKILL.md` are for agents. Each step in the setup ends with a **Done when** that the agent can check.
 - Nothing personal in any file: no home folder's path, name, email address, tailnet address, fingerprint, issue key or thread id. `tests/test_docs.py` looks for them in every file. For private words of your own, put one regular expression a line in `tests/denylist.private.txt`, which git ignores.
 - Samples and tests are made up: no real output of a Muse account, no real task id.
 - Give a section number of Muse's terms only after you read it in the current ones.

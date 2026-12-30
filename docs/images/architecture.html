@@ -1,25 +1,26 @@
 <!DOCTYPE html>
-<!-- The source of architecture.png: open it in a browser, and take a picture of the drawing at twice its size. -->
+<!-- The source of both pictures. In a browser, architecture.html draws architecture.png, and architecture.html?lang=zh-TW draws
+     architecture.zh-TW.png. Each picture is 1920 pixels wide: the drawing at one and a half times its size. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>How muse-subagent works</title>
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,600&family=Instrument+Sans:wght@500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,600&family=Instrument+Sans:wght@500;600&family=IBM+Plex+Mono:wght@500&family=Noto+Serif+TC:wght@600&family=Noto+Sans+TC:wght@500;600&display=swap" rel="stylesheet">
 <style>
   body { margin: 0; background: #FBF8F1; }
   svg { display: block; width: 1280px; height: 620px; }
-  .title { font: 600 24px 'Newsreader', serif; }
-  .where { font: 500 17px 'Instrument Sans', system-ui, sans-serif; }
-  .name { font: 600 22px 'Instrument Sans', system-ui, sans-serif; }
+  .title { font: 600 24px 'Newsreader', 'Noto Serif TC', serif; }
+  .where { font: 500 17px 'Instrument Sans', 'Noto Sans TC', system-ui, sans-serif; }
+  .name { font: 600 22px 'Instrument Sans', 'Noto Sans TC', system-ui, sans-serif; }
   .code { font: 500 20px 'IBM Plex Mono', ui-monospace, monospace; }
-  .sub { font: 500 17px 'Instrument Sans', system-ui, sans-serif; }
+  .sub { font: 500 17px 'Instrument Sans', 'Noto Sans TC', system-ui, sans-serif; }
   .flow { fill: none; stroke-width: 1.8; }
 </style>
 </head>
 <body>
 <svg viewBox="0 0 1280 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d">
   <title id="t">How muse-subagent works</title>
-  <desc id="d">On your computer, Claude Code, Codex or T3 Code hands a request to muse-subagent, which puts a task into a folder. On Muse's computer, a hook asks the gate on your computer for work every minute, and wakes Muse. Muse does the task, and fetches and sends the files through the gate. Every connection starts on Muse's side.</desc>
+  <desc id="d">On your computer, Claude Code, Codex or T3 Code hands a request to muse-subagent, which puts a task into a folder. On Muse's computer, a scheduled script asks the gate on your computer for work every minute, and wakes Muse. Muse does the task, and fetches and sends the files through the gate. Muse's computer connects to yours, by SSH over Tailscale.</desc>
   <defs>
     <marker id="pebble" markerWidth="8" markerHeight="7" refX="7" refY="3.5" orient="auto"><polygon points="0 0, 8 3.5, 0 7" fill="#716C66"/></marker>
     <marker id="mist" markerWidth="8" markerHeight="7" refX="7" refY="3.5" orient="auto"><polygon points="0 0, 8 3.5, 0 7" fill="#BBB7AF"/></marker>
@@ -43,7 +44,7 @@
   <!-- Muse's computer -->
   <rect x="32" y="388" width="1216" height="200" rx="28" fill="url(#smoke)"/><rect x="33" y="389" width="1214" height="198" rx="27" fill="none" stroke="url(#dark)"/>
   <text x="64" y="432" class="title" fill="#FBF8F1">Muse's computer</text><text x="64" y="460" class="where" fill="#BBB7AF">in Meta's cloud</text>
-  <text x="64" y="354" class="where" fill="#504C47">SSH over Tailscale. Every connection starts on Muse's side.</text>
+  <text x="64" y="354" class="where" fill="#504C47">Muse's computer connects to yours, by SSH over Tailscale.</text>
 
   <!-- connectors -->
   <path class="flow" d="M 312,136 H 336 Q 344,136 344,144 V 168 Q 344,176 352,176 H 382" stroke="#716C66" marker-end="url(#pebble)"/>
@@ -60,15 +61,40 @@
   <g><rect x="64" y="200" width="248" height="72" rx="12" fill="rgba(255,255,255,.86)" filter="url(#lift)"/><rect x="64" y="200" width="248" height="72" rx="12" fill="none" stroke="rgba(24,22,19,.10)"/><text x="80" y="231" class="name" fill="#181613">T3 Code</text><text x="80" y="257" class="sub" fill="#504C47">over ACP</text></g>
   <g><rect x="392" y="140" width="240" height="96" rx="12" fill="rgba(255,255,255,.86)" filter="url(#lift)"/><rect x="392" y="140" width="240" height="96" rx="12" fill="none" stroke="rgba(24,22,19,.10)"/><text x="412" y="182" class="code" fill="#181613">muse-subagent</text><text x="412" y="210" class="sub" fill="#504C47">makes a task of it</text></g>
   <g><rect x="696" y="140" width="216" height="96" rx="12" fill="rgba(255,255,255,.86)" filter="url(#lift)"/><rect x="696" y="140" width="216" height="96" rx="12" fill="none" stroke="rgba(24,22,19,.10)"/><text x="716" y="182" class="name" fill="#181613">A folder</text><text x="716" y="210" class="sub" fill="#504C47">tasks, files, reports</text></g>
-  <g><rect x="976" y="140" width="232" height="96" rx="12" fill="url(#lantern)" filter="url(#lift)"/><rect x="976.5" y="140.5" width="231" height="95" rx="11.5" fill="none" stroke="url(#light)"/><text x="996" y="182" class="name" fill="#181613">The gate</text><text x="996" y="210" class="sub" fill="#2E2B27">six commands, no shell</text></g>
+  <g><rect x="976" y="140" width="232" height="96" rx="12" fill="url(#lantern)" filter="url(#lift)"/><rect x="976.5" y="140.5" width="231" height="95" rx="11.5" fill="none" stroke="url(#light)"/><text x="996" y="182" class="code" fill="#181613">muse-gate</text><text x="996" y="210" class="sub" fill="#2E2B27">tasks only, no shell</text></g>
   <!-- nodes on Muse's computer -->
   <g><rect x="592" y="468" width="288" height="88" rx="12" fill="rgba(251,248,241,.07)"/><rect x="592.5" y="468.5" width="287" height="87" rx="11.5" fill="none" stroke="url(#dark)"/><text x="612" y="505" class="name" fill="#FBF8F1">Muse</text><text x="612" y="533" class="sub" fill="#BBB7AF">works with Meta's models</text></g>
-  <g><rect x="976" y="468" width="232" height="88" rx="12" fill="rgba(251,248,241,.07)"/><rect x="976.5" y="468.5" width="231" height="87" rx="11.5" fill="none" stroke="url(#dark)"/><text x="996" y="505" class="name" fill="#FBF8F1">A hook</text><text x="996" y="533" class="sub" fill="#BBB7AF">a script, no model</text></g>
+  <g><rect x="976" y="468" width="232" height="88" rx="12" fill="rgba(251,248,241,.07)"/><rect x="976.5" y="468.5" width="231" height="87" rx="11.5" fill="none" stroke="url(#dark)"/><text x="996" y="505" class="name" fill="#FBF8F1">A scheduled script</text><text x="996" y="533" class="sub" fill="#BBB7AF">uses no model</text></g>
 
   <!-- labels -->
   <g><rect x="784" y="333" width="200" height="30" rx="15" fill="rgba(255,255,255,.94)"/><rect x="784" y="333" width="200" height="30" rx="15" fill="none" stroke="rgba(24,22,19,.10)"/><text x="884" y="354" class="sub" fill="#504C47" text-anchor="middle">task in, results out</text></g>
   <g><rect x="1064" y="333" width="176" height="30" rx="15" fill="rgba(255,255,255,.94)"/><rect x="1064" y="333" width="176" height="30" rx="15" fill="none" stroke="rgba(24,22,19,.10)"/><text x="1152" y="354" class="sub" fill="#945E1C" text-anchor="middle">asks every minute</text></g>
   <g><text x="930" y="498" class="sub" fill="#BBB7AF" text-anchor="middle">wakes</text></g>
 </svg>
+<script>
+  // The same drawing with the labels in Traditional Chinese.
+  const zhTW = {
+    "Your computer": "你的電腦",
+    "Muse's computer": "Muse 的電腦",
+    "in Meta's cloud": "在 Meta 的雲端",
+    "Muse's computer connects to yours, by SSH over Tailscale.": "Muse 的電腦透過 Tailscale，用 SSH 連到你的電腦。",
+    "over MCP": "透過 MCP",
+    "over ACP": "透過 ACP",
+    "makes a task of it": "把需求寫成任務",
+    "A folder": "資料夾",
+    "tasks, files, reports": "任務、檔案、報告",
+    "tasks only, no shell": "只收發任務，沒有 shell",
+    "works with Meta's models": "用 Meta 的模型做事",
+    "A scheduled script": "排程腳本",
+    "uses no model": "不用模型",
+    "task in, results out": "拿任務、交成果",
+    "asks every minute": "每分鐘問一次",
+    "wakes": "叫醒",
+  };
+  if (new URLSearchParams(location.search).get("lang") === "zh-TW") {
+    document.documentElement.lang = "zh-Hant-TW";
+    for (const text of document.querySelectorAll("svg text")) text.textContent = zhTW[text.textContent] ?? text.textContent;
+  }
+</script>
 </body>
 </html>

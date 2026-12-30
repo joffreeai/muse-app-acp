@@ -1,6 +1,8 @@
 # muse-subagent
 
-Your coding agent hands a task to [Muse](https://muse.ai), Meta's agent app, and gets the finished files back. For Claude Code, Codex and T3 Code, on a Mac, Windows and Linux.
+**English** · [繁體中文](README.zh-TW.md)
+
+Your coding agent hands a task to [Muse](https://muse.ai), Meta's agent app, and gets the finished files back. For Claude Code, Codex and T3 Code, on a Mac, Windows and Linux. With the real Muse, only the Mac is tested so far: see [what's tested](#whats-tested).
 
 [![Tests](https://github.com/joffreeai/muse-subagent/actions/workflows/test.yml/badge.svg)](https://github.com/joffreeai/muse-subagent/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -13,7 +15,9 @@ You say to your agent:
 
 A few minutes later the MP3 is on your computer, and your agent goes on from there.
 
-**Why Muse?** It makes voice, pictures and short films with Meta's own models. It works on a computer in the cloud that comes with your Muse account, and what it does counts against Muse's weekly allowance, not your coding agent's.
+**How it works.** Once a minute, Muse's computer connects to yours by SSH, over your Tailscale network, and asks for a task. All that it can start there is one small program, `muse-gate` ([Security](#security)).
+
+**Why Muse?** It makes voice, pictures and short films with Meta's own models. It works on a computer in the cloud that comes with your Muse account, and uses Muse's weekly allowance, not your coding agent's.
 
 This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the terminal, is another product.
 
@@ -22,17 +26,24 @@ This is for the Muse app (muse.ai). Muse Code, Meta's coding agent for the termi
 You need:
 
 - a Muse account. The free plan is enough;
-- a computer with macOS, Windows 11 or Linux that is awake while Muse works;
-- [Tailscale](https://tailscale.com), a private network between your devices, with a free account;
+- a computer with macOS, Windows 11 or Linux (not WSL), where you are an administrator;
+- [Tailscale](https://tailscale.com), a private network between your devices. A free account is enough;
 - Git, and Python 3.9 or newer. The program needs no packages.
 
-Then tell your coding agent:
+Tell your coding agent:
 
 > Install https://github.com/joffreeai/muse-subagent and set it up with me.
 
-It follows [Set up](docs/setup.md), and asks you for what only you can do: turn on this computer's SSH server, let Muse's computer into your Tailscale network, let Muse's SSH key in, and paste three messages into your chat with Muse. They tell Muse how to connect, which computer to connect to, and how to look for tasks.
+It goes through [the setup](docs/setup.md) with you, and asks you for what only you can do:
 
-What this leaves on your computer: a folder with the program, a link to it for Claude Code, a folder for the tasks, the SSH server, one line in its list of keys, an entry in your agent's settings for all your projects, and a setting that keeps the computer awake. Your Tailscale network has Muse's computer in it. [How to remove it all](docs/setup.md#later).
+1. Turn on this computer's SSH server, so that Muse can connect.
+2. Let Muse's computer into your Tailscale network.
+3. Add Muse's public SSH key to this computer.
+4. Paste three messages into your chat with Muse. They tell Muse how to connect, which computer to connect to, how to look for tasks, and which rules to follow.
+
+You can also do it all by hand: each step is on that page.
+
+**What this leaves on your computer:** the program, a folder for the tasks, an SSH server that is on, one line in its list of keys, an entry in your agent's settings, and automatic sleep turned off while it is plugged in. [How to remove it all](docs/setup.md#later).
 
 ## Use it
 
@@ -40,53 +51,55 @@ Ask in your own words. Your agent writes the task, sends the files that Muse nee
 
 | In | What happens |
 |---|---|
-| **Claude Code** | Claude works on while Muse does the task, and the result comes by itself. In some sessions, Claude Code waits for it instead |
-| **Codex** | The agent waits for the result, or does other work first and gets the result later |
-| **T3 Code** | Muse is a provider, like Claude or Codex. Choose it for a thread, or ask another agent to delegate to it |
-
-Any other client of MCP (Model Context Protocol) or ACP (Agent Client Protocol) can use this program too. None of those is tested yet.
+| **Claude Code** | Claude usually goes on with other work, and the result comes by itself |
+| **Codex** | Codex waits for the result, or does other work first and gets the result later |
+| **T3 Code** | Muse is a provider, like Claude or Codex. Choose it for a thread, or have another agent delegate to it |
 
 - **Go on from a result.** Say "now the same in a warmer voice", and Muse gets the earlier task with its files.
-- **Close your agent when you like.** Muse goes on, and your agent can get the result in a later session. Every file is in `~/muse-tasks/`. When your computer sleeps, a task waits until it wakes, for a day at most.
+- **Close your agent when you like.** Muse goes on, and your agent can get the result in a later session.
+- **Find every file** in `~/muse-tasks/`.
+
+Other clients of MCP (Model Context Protocol) and ACP (Agent Client Protocol) should work too, but none is tested yet.
 
 ## Good to know
 
 - It is for jobs of minutes to an hour, not for quick chat. Muse looks for a task once a minute, and does one at a time.
 - Muse ends each of its runs after 10 minutes. A longer task goes on by itself in the next one: six runs at most.
 - When a task fails, the files that were ready by then still come back.
-- 1 GiB of files to Muse and 2 GiB back, for each task.
-- When Muse has used 95% of its weekly allowance, your agent hears it at once, with the time of the reset. When Muse can't be reached, your agent hears it after a few minutes.
+- One task can send 1 GB of files to Muse and 2 GB back.
+- At 95% of its weekly allowance, Muse gets no new task. Then, and when Muse can't be reached, your agent hears why, and can do the work in another way.
+- While your computer sleeps, for example a laptop with its lid closed, the task waits. A task that is not done a day after it was handed over has failed.
 
 ## Security
 
-- **What goes to Muse goes to Meta's servers:** the task, and the files that go with it. The program sends only files from the project's folder or a temporary folder, and never a hidden one, such as `.env`.
-- **Muse's key to your computer starts one small program of this project, `muse-gate`.** It hands out tasks and takes results, in one folder. The key's line in your SSH server's list (`restrict,command=`) opens no shell, so Muse can't look around on your computer or run a command there. Each call is logged.
-- **A task from an agent may not use the accounts that you connected to Muse,** such as your email. [The charter](muse-side/charter.md), the rules that you give Muse, forbids it. In T3 Code, a request that you typed to Muse yourself may use them. In Claude Code and Codex, every task counts as the agent's. The charter is an instruction that Muse follows, not a technical wall.
-- **Two doors stay wider open than Muse needs,** until you [close them](docs/security.md#close-two-more-doors). In a new Tailscale network, Muse's computer can reach your other devices too. And your SSH server takes your password from any device that reaches this computer.
-- **It uses only what Muse offers:** its scheduled script, its Tailscale connector and SSH. It uses no browser cookies and no private interface of Muse, which its terms would forbid.
+- **What goes to Muse goes to Meta's servers:** the task and its files. The program sends only files from the project's folder or a temporary folder, and never a hidden one, such as `.env`.
+- **Muse's key starts one small program on your computer, and nothing else.** `muse-gate` hands out tasks and takes results, in one folder. It opens no shell, so Muse can't look around on your computer. Your computer logs each call.
+- **A task from an agent may not use the accounts that you connected to Muse,** such as your email. Only a message that you typed to Muse yourself, in T3 Code, may. This is a rule, and no technical wall: it is in [the charter](muse-side/charter.md), which you give Muse in the setup.
+- **Two doors are still open after the setup, and you should close them.** By Tailscale's default, Muse's computer can reach your other devices too. And any device that reaches your SSH server can try to sign in with this computer's password. Your agent [closes both with you](docs/security.md#close-two-more-doors).
+- **It uses only what Muse offers:** its scheduled script, its Tailscale connector and SSH. It uses no browser cookies and no private API of Muse, which its terms would forbid.
 
 More in [Security](docs/security.md).
 
 ## What's tested
 
-**With the real Muse,** in December 2026, on a Mac (macOS 27.2) with one account on the free plan: Claude Code 2.1.341 and T3 Code 0.1.17.
+| | Mac | Windows | Linux |
+|---|---|---|---|
+| **With the real Muse** | Claude Code 2.1.341, T3 Code 0.1.17 | Not yet | Not yet |
+| **With a stand-in for Muse** | The setup and whole tasks, on every change | The same, and Codex 0.180.0 | The same, and Codex 0.180.0 |
 
-**With a stand-in for Muse:**
+The tests with the real Muse were in December 2026, with one account on the free plan. With Codex on a Mac, only the connection is tested. Not tested at all: T3 Code on Windows and Linux, several accounts at once, and other clients. They may work: tell us in a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md). [All the details](CONTRIBUTING.md#what-is-tested).
 
-- Windows 11, Windows Server 2025, Ubuntu 24.04 and 26.04, and macOS 26: the setup, and whole tasks over the computer's own SSH server. GitHub runs this on every change. On Windows and Ubuntu, also once through the real Tailscale 1.102.4.
-- Codex 0.180.0 on Windows and Linux, with OpenAI's open model `gpt-oss:20b`: also a task of seven minutes in one call.
-- Claude Code 2.1.358 on Windows: only its connection to this program.
-- The official MCP client library 2.6.0, with protocol versions 2025-11-25 and 2026-07-28.
+## For coding agents
 
-Not tested: the real Muse with a Windows or Linux computer, T3 Code on these, several accounts at once, and other clients. It may work. Tell us in a [setup report](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md).
+- **To install it,** follow [docs/setup.md](docs/setup.md) from the top. It says which steps are yours, and which only your user may do.
+- **To use it,** read [SKILL.md](SKILL.md): when to give Muse a task, how to write one that it can finish, and how to get the result.
+- **To change this repository,** read [AGENTS.md](AGENTS.md).
 
 ## More
 
-- [Set up](docs/setup.md): the steps, for your agent and you
+- [Troubleshooting](docs/troubleshooting.md): each message, and what to do
 - [How it works](docs/how-it-works.md): from a request to its result
 - [The gate](docs/gate.md): what Muse can do on your computer, and every limit
-- [Security](docs/security.md): what can go wrong, and Muse's terms
-- [Troubleshooting](docs/troubleshooting.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## License

@@ -32,7 +32,7 @@ COMPANY = re.compile(joined("(?i)joff", "ree"))
 OUR_REPO = r"muse-subagent(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"
 ALLOWED_REPO = re.compile(joined("(?i)joff", "reeai/", OUR_REPO))
 OTHER_REPO = re.compile(joined("(?i)joff", "reeai/(?!", OUR_REPO, ")[A-Za-z0-9._-]+"))
-COMPANY_ALLOWED = {"LICENSE", "README.md"}
+COMPANY_ALLOWED = {"LICENSE", "README.md", "README.zh-TW.md"}
 
 FORBIDDEN = {
     "a person's home folder": re.compile(joined("/Us", "ers/")),
@@ -119,7 +119,7 @@ def texts():
 class ShareableTests(unittest.TestCase):
     def test_there_are_files_to_scan(self):
         names = [relative for relative, _ in shared_files()]
-        for expected in ("SKILL.md", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE",
+        for expected in ("SKILL.md", "README.md", "README.zh-TW.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE",
                          "docs/setup.md", "docs/how-it-works.md", "docs/gate.md", "docs/security.md", "docs/troubleshooting.md",
                          ".github/workflows/test.yml", ".github/ISSUE_TEMPLATE/setup-report.md", "muse-side/charter.md",
                          "muse-side/how-to-work.md", "muse-side/hook.sh", "muse-side/gate", "muse-side/connect.sh", "muse-side/setup-message.md",
@@ -158,8 +158,8 @@ class ShareableTests(unittest.TestCase):
                 shared_files(folder)
 
     def test_a_picture_holds_nothing_but_the_picture(self):
-        pictures = [relative for relative in published() if relative.endswith(".png")]
-        self.assertEqual(pictures, ["docs/images/architecture.png"])
+        pictures = sorted(relative for relative in published() if relative.endswith(".png"))
+        self.assertEqual(pictures, ["docs/images/architecture.png", "docs/images/architecture.zh-TW.png"])
         for relative in pictures:
             with self.subTest(file=relative), open(os.path.join(SKILL, relative), "rb") as stream:
                 self.assertEqual(set(parts_of_png(stream.read())), {"IHDR", "IDAT", "IEND"})
@@ -220,6 +220,21 @@ class TextTests(unittest.TestCase):
         self.assertTrue(40 < len(fields["description"]) <= 1024, len(fields["description"]))
         self.assertEqual(sorted(fields), ["description", "name"])
 
+    def test_the_readme_in_chinese_has_the_same_lines_links_code_and_numbers(self):
+        """A change that only one of the two READMEs got shows here, unless it is in the words alone."""
+        def compared(relative):
+            text = read(relative).replace("architecture.zh-TW.png", "architecture.png")
+            kinds = [re.match(r"#+ |- |\d+\. |> |\||!\[|\[!\[|", line).group(0) or bool(line) for line in text.splitlines()]
+            links = [re.sub("^#.*", "#", target) for target in re.findall(r"\]\(([^)]+)\)", text) if not target.startswith("README")]
+            return {"lines": kinds, "links": sorted(links), "code": sorted(re.findall(r"`[^`]+`", text)),
+                    "numbers": sorted(set(re.findall(r"\d+(?:\.\d+)*", text)))}
+        english, chinese = compared("README.md"), compared("README.zh-TW.md")
+        for what in english:
+            with self.subTest(what=what):
+                self.assertEqual(english[what], chinese[what])
+        self.assertIn("](README.zh-TW.md)", read("README.md"))
+        self.assertIn("](README.md)", read("README.zh-TW.md"))
+
     def test_the_texts_name_the_commands_there_are(self):
         """`muse-subagent <word>` is a command, wherever a text shows it as code."""
         commands = {"mcp", "acp", "setup", "message", "allow", "status"}
@@ -278,7 +293,8 @@ class TextTests(unittest.TestCase):
                                             "is hidden, or in a hidden folder", "is on another computer", "Muse did not get ", "Muse would not get ", "Muse did not do this task", " runs were over",
                                             "there is no file ", "Muse is blocked",
                                             "your owner's computer has no Muse account called ", "another run has this task"],
-                "SKILL.md": ["Muse is blocked", "Muse did not do this task", "can't take a task now", "is outside this project", "is in no project", "is hidden"]}.items():
+                "SKILL.md": ["Muse is blocked", "Muse did not do this task", "can't take a task now", "is outside this project", "is in no project", "is hidden",
+                             "is not over yet"]}.items():
             for phrase in phrases:
                 with self.subTest(file=relative, phrase=phrase):
                     self.assertIn(phrase, read(relative))
@@ -289,7 +305,7 @@ class TextTests(unittest.TestCase):
         for relative in texts():
             for match in pattern.finditer(read(relative)):
                 named = match.group(1) or posixpath.join(posixpath.dirname(relative), match.group(2))
-                if named in (PRIVATE_DENYLIST, "docs/script.txt", "script.txt", "/full/path/script.txt", "muse-side/out/NAME"):    # samples
+                if named in (PRIVATE_DENYLIST, "docs/script.txt", "script.txt", "/full/path/script.txt", "logo.png", "muse-side/out/NAME"):    # samples
                     continue
                 with self.subTest(file=relative, path=named):
                     self.assertTrue(os.path.exists(os.path.join(SKILL, named)), f"{relative} names {named}")
@@ -350,7 +366,9 @@ class TextTests(unittest.TestCase):
         self.assertEqual((mcp.WAIT, mcp.ASK_EVERY, cli.LONG_WAIT), (50, 10000, 3600))
         self.assertEqual((runs.START_LIMIT * (2 ** runs.MAX_WAKES - 1), runs.MAX_WAKES, gate.SILENCE_MAX), (75 * 60, 4, 120))
         checks = {
-            "README.md": ["after 10 minutes", "six runs", "1 GiB of files to Muse and 2 GiB back", "95%"],
+            "README.md": ["after 10 minutes", "six runs", "1 GB of files to Muse and 2 GB back", "95%"],
+            "README.zh-TW.md": ["10 分鐘", "最多六次", "1 GB 的檔案給 Muse，Muse 最多傳回 2 GB", "95%"],
+            "SKILL.md": ["after 10 minutes", "six runs at most"],
             "docs/how-it-works.md": ["10 minutes", "660 seconds", "Six runs", "24 hours", "after 5 minutes, then after 10 and after 20",
                                      "the fourth one in a row", "75 minutes", "after two wakes", "95%",
                                      "for over 5 minutes", "150 seconds", "for 15 minutes", "`-32003`", "every 10 seconds",

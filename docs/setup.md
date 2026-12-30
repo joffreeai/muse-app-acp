@@ -18,7 +18,7 @@ Two commands stand for longer ones:
 
 **Agent:** find out before you install anything. In these cases, stop, and tell the user why:
 
-- **You run in the cloud or in a container,** and not on the user's own computer. Muse connects to the computer that has the files. The user needs an agent there.
+- **You run in the cloud or in a container,** and not on the user's own computer. Muse connects to the computer that has the files. The user needs an agent there. In the Claude app, that is a session in **Local**, not in **Cloud**.
 - **You run in WSL,** the Linux inside Windows (`uname -r` says `microsoft`). It is not tested, and WSL ends when nobody uses it, even when a service runs in it. The user needs an agent in Windows itself.
 - **Nobody may turn on an SSH server here.** Ask the user whether they are an administrator of this computer, or have one who helps them, and whether their company allows it.
 
@@ -51,7 +51,7 @@ Take the first line from the top that is true. Each step can be done twice witho
 | **[Tailscale](https://tailscale.com/download).** `tailscale status` lists this computer when the user is signed in | **User:** install the app from its site | `winget install Tailscale.Tailscale` | **User:** install it as [its site](https://tailscale.com/download/linux) says |
 | **A computer that stays awake** while Muse works. A laptop is plugged in, with its lid open | **User:** System Settings, Battery, Options, and turn on **Prevent automatic sleeping on power adapter when the display is off**. On a desktop Mac, it is in System Settings, Energy | `powercfg /change standby-timeout-ac 0` | **User:** turn off automatic suspend in the power settings |
 
-On Windows, only a new terminal finds a program that was just installed. If you run in a terminal, the user closes it, opens one in the same folder, and goes on with you there: `claude --continue`, or `codex resume --last`.
+On Windows, only a new terminal finds a program that was just installed. If you run in a terminal, the user closes it, opens one in the same folder, and goes on with you there: `claude --continue`, or `codex resume --last`. In the Claude app, they quit the whole app, not only its window, open it again, and go on in the same session.
 
 **User:**
 1. Sign in to Tailscale. A new account is free. On a Mac and on Windows, open the app. On Linux, run `sudo tailscale up`, and open the link that it prints.
@@ -148,6 +148,8 @@ claude mcp add --scope user muse-1 -- /full/path/to/muse-subagent/bin/muse-subag
 ```
 
 If there is an older entry, remove it first: `claude mcp remove muse-1`. A session that is open already gets no new tools. If you are that session, the user closes you, and goes on with `claude --continue` in the same folder.
+
+**In the Claude app,** where Claude Code is the **Code** tab, there is no `claude` command, unless the user installed Claude Code on its own too. The app has a copy of it, and the variable `CLAUDE_CODE_EXECPATH` holds its path. In each command here, put that in the place of `claude`: `"$CLAUDE_CODE_EXECPATH"`, or in PowerShell `& $env:CLAUDE_CODE_EXECPATH`. If the variable is empty, the user installs [Claude Code](https://code.claude.com/docs/en/setup). Then they start a new session in **Local**, in the same folder, and tell you there to go on with the setup.
 
 **Done when** `claude mcp get muse-1` says that it is connected, in a folder that Claude Code trusts. If you are in Claude Code, you also have the tool `muse_delegate` after the restart.
 

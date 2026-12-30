@@ -1,6 +1,6 @@
 ---
 name: muse-subagent
-description: Hand a task to Muse, Meta's agent app, and get its files back. Use before you give Muse a task, such as voice, pictures or a film made with Meta's own models; when Muse is blocked, fails or says nothing; and when the user asks to install Muse or to set it up as a subagent of Claude Code, Codex or T3 Code.
+description: Hand a task to Muse, Meta's agent app, and get its files back. Use before you give Muse a task, such as voice, pictures or a short film; when Muse is blocked, fails or says nothing; and when the user asks to install Muse or to set it up as a subagent of Claude Code, Codex or T3 Code.
 ---
 
 # muse-subagent: hand a task to Muse
@@ -13,7 +13,7 @@ The program is `~/.agents/skills/muse-subagent/bin/muse-subagent`, called `muse-
 
 ## When to give Muse a task
 
-- **Voice, pictures and films.** Muse makes them with Meta's own models.
+- **Voice, pictures and short films.** Voice and pictures come from Meta's own models. For films, see **A film** in [Write the task](#write-the-task).
 - **Work that you can write down in full,** and that takes minutes to an hour: research over many public web pages, or a job on files that you send. What you can do yourself in a few minutes, do yourself.
 
 Do it in another way when the work needs this computer, a login or a private file, when the answer is needed within a minute, or when the user has to decide something on the way: Muse can't ask while it works.
@@ -62,7 +62,7 @@ For example:
 
 - **One job.** Two jobs that do not need each other are two tasks.
 - **Long work in steps.** Muse ends each of its runs after 10 minutes and goes on in a new one, six runs at most. Ask for steps that take less, and for a file from each: `scene-1.mp4`, `scene-2.mp4`, then `film.mp4`.
-- **A film in scenes.** One clip lasts [30 seconds at most](https://about.fb.com/news/2026/12/introducing-muse-image-2-muse-video-2-new-ai-features/), and [about 10 work best](https://dev.meta.ai/docs/skills/muse-video-2-guide) (December 2026). Describe each scene, write out the words that appear in the picture, and have Muse join the clips.
+- **A film.** On Muse's free plan, a task can't use Meta's video model (December 2026: "scheduled videos need a Muse subscription"). So ask for pictures with a slow camera move, voice and captions, joined into one film. With a Muse subscription, ask for clips: one lasts [30 seconds at most](https://about.fb.com/news/2026/12/introducing-muse-image-2-muse-video-2-new-ai-features/), and [about 10 work best](https://dev.meta.ai/docs/skills/muse-video-2-guide). In both cases, describe each scene, and write out the words that appear in the picture.
 - **Only what it needs.** All of it goes to Meta's servers: no password, key, private file or personal data.
 - **Nothing that needs the user's accounts.** Muse does not use them for a task that an agent wrote, and does not pay, sign up, post or send messages. It ends such a task as blocked. The user can ask Muse for it: in T3 Code, by typing it to Muse themselves, or in Muse's own app.
 - **Meta's marks stay.** Muse's terms forbid removing the watermarks and metadata that mark what it makes as made by AI. Do not ask for it.

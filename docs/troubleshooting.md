@@ -37,6 +37,7 @@ Start with `muse-subagent status`. It says how each account stands, and why it c
 | `refused: your owner's computer has no Muse account called ...` | The name in the key's line has no folder | `muse-subagent setup <account>` |
 | `refused: another run has this task` | Muse started late, and a second run was woken meanwhile | Nothing: the other run does the task |
 | `error: only 1000 of 5000 bytes came` | The connection broke in the middle of a file | Nothing: Muse sends the file again |
+| `scheduled videos need a Muse subscription` | On Muse's free plan, a task can't use Meta's video model (December 2026) | Ask for a film of pictures with a slow camera move, voice and captions. Or ask Muse for the clip in its own app |
 | Every check says `no answer from the owner's computer` | The connection fails, or other text comes before the answer: your shell prints something each time it starts | Run `muse-subagent message muse-1 address`: it finds both, and says what to change. If it finds nothing, have Muse run `gate watch` as above |
 | `gate watch` says that a program was not found, or prints nothing. On Windows | The key's line names a Python that is gone, or another shell than the one that the SSH server starts now | Run `muse-subagent allow muse-1` again: it writes the line anew |
 

@@ -17,7 +17,7 @@
 
 **運作方式：** Muse 的電腦每分鐘會透過你的 Tailscale 網路，用 SSH 連到你的電腦，問有沒有任務。它在你的電腦上只能啟動一支程式，就是 `muse-gate`（詳見[安全](#安全)）。
 
-**為什麼用 Muse？** 它用 Meta 自家的模型製作語音、圖片和短片。每個 Muse 帳號都有一台雲端電腦，Muse 就在上面工作，用的是 Muse 的每週額度，不是你 coding agent 的額度。
+**為什麼用 Muse？** 它用 Meta 自家的模型製作語音和圖片，也能把它們做成短片。每個 Muse 帳號都有一台雲端電腦，Muse 就在上面工作，用的是 Muse 的每週額度，不是你 coding agent 的額度。
 
 這裡說的是 Muse App（muse.ai）。Meta 另外有一個在終端機裡用的 coding agent，叫做 Muse Code，是不同的產品。
 
@@ -25,10 +25,11 @@
 
 你需要：
 
-- 一個 Muse 帳號，免費方案就夠用；
+- 一個 Muse 帳號，免費方案就夠用，只有 [Meta 的影片模型](#使用前要知道的事)例外；
 - 一台 macOS、Windows 11 或 Linux 電腦（不支援 WSL），以及這台電腦的系統管理員權限；
+- 這台電腦上要有一個 coding agent。如果還沒有，可以安裝 [Claude 桌面版 App](https://claude.com/download)，打開裡面的 **Code** 分頁，需要 Claude 付費方案；
 - [Tailscale](https://tailscale.com)，一種 VPN，能把你的裝置連成一個私人網路，免費帳號就夠用；
-- Git，以及 Python 3.9 以上版本。這個程式不需要其他套件。
+- Git，以及 Python 3.9 以上版本。缺少的話，agent 會帶你安裝。
 
 對你的 coding agent 說：
 
@@ -66,6 +67,7 @@
 - 適合幾分鐘到一小時的工作，不適合即時聊天。Muse 每分鐘查看一次有沒有任務，一次做一個。
 - Muse 每次最多做 10 分鐘。做不完的任務會自動分次接著做，總共最多六次。
 - 任務失敗時，已經做好的檔案還是會送回來。
+- 使用免費方案時，任務不能用 Meta 的影片模型，要訂閱 Muse 才行（2026 年底實測）。不過 Muse 還是能用圖片加上緩慢的運鏡、配音和字幕，做成短片。
 - 一個任務最多可以送 1 GB 的檔案給 Muse，Muse 最多傳回 2 GB。
 - Muse 的每週額度用到 95%，就不再接新任務。這時候，或是連不到 Muse 的時候，你的 agent 會收到說明，可以改用別的方法完成。
 - 電腦睡眠時，例如闔上筆電，任務會等到電腦醒來再繼續。交出去一天後還沒做完的任務，就算失敗。
@@ -84,7 +86,7 @@
 
 | | Mac | Windows | Linux |
 |---|---|---|---|
-| **用 Muse 實測** | Claude Code 2.1.341、T3 Code 0.1.17 | 尚未實測 | 尚未實測 |
+| **用 Muse 實測** | Claude Code 2.1.341 和 2.1.358、T3 Code 0.1.17 | 尚未實測 | 尚未實測 |
 | **用模擬程式代替 Muse** | 每次修改程式，都會測試設定流程和完整的任務 | 同左，另外測過 Codex 0.180.0 | 同左，另外測過 Codex 0.180.0 |
 
 實測是在 2026 年底用一個免費方案的帳號做的。Mac 上的 Codex 只測試過連線。完全沒測試過的有：Windows 和 Linux 上的 T3 Code、同時使用多個帳號，以及其他工具。它們也許可以用，歡迎[回報你的結果](https://github.com/joffreeai/muse-subagent/issues/new?template=setup-report.md)。[完整的測試內容](CONTRIBUTING.md#what-is-tested)（英文）。
